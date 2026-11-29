@@ -1,0 +1,13 @@
+# 打包產生的檔案
+build/
+dist/
+output/
+*.spec
+__pycache__/
+
+# 播放核心、FFmpeg 太大，不放進專案（README 有寫去哪裡下載）
+*.dll
+*.exe
+
+# 測試資料
+test_data/
