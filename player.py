@@ -42,7 +42,7 @@ except ImportError as err:
     sys.exit(1)
 
 APP_VERSION = "0.8"
-CORE_BUILD = "cb1de178868aa088"      # 主程式的版本記號（打包時自動填），外掛要跟它一樣才會載入
+CORE_BUILD = "564d28b0e386a724"      # 主程式的版本記號（打包時自動填），外掛要跟它一樣才會載入
 
 # ---------- 讓程式找得到同資料夾的 libmpv-2.dll / ffmpeg.exe ----------
 # 打包成 .exe 後（frozen），程式所在位置要用 sys.executable 來找
@@ -1128,10 +1128,11 @@ def find_updates():
         tag = str(rel.get("tag_name") or "")
         if version_tuple(tag) <= version_tuple(a["version"]) and a["state"] != "old":
             continue
+        # 安裝檔名結尾是 -self.exe / -friend.exe（GitHub 的檔名不能有中文）
         asset = next((x for x in rel.get("assets") or []
                       if x.get("name", "").endswith(".exe")
-                      and (not info["edition"] or "-" + {"self": "自用", "friend": "朋友"}.get(
-                          info["edition"], info["edition"]) in x["name"])), None)
+                      and (not info["edition"] or x["name"].endswith(f"-{info['edition']}.exe"))),
+                     None)
         if asset:
             out.append({"kind": "addon", "name": a["title"],
                         "version": re.sub(r"^\D+", "", tag), "notes": release_notes(rel.get("body")),
