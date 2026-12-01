@@ -42,8 +42,8 @@ except ImportError as err:
                          f"錯誤訊息：{err}")
     sys.exit(1)
 
-APP_VERSION = "0.9"
-CORE_BUILD = "b89ce9f0bcb32190"      # 主程式的版本記號（打包時自動填），外掛要跟它一樣才會載入
+APP_VERSION = "1.0"
+CORE_BUILD = "bc2a33c74bcb353c"      # 主程式的版本記號（打包時自動填），外掛要跟它一樣才會載入
 
 # ---------- 讓程式找得到同資料夾的 libmpv-2.dll / ffmpeg.exe ----------
 # 打包成 .exe 後（frozen），程式所在位置要用 sys.executable 來找
@@ -155,13 +155,27 @@ LANG_NAMES = [n for n, _, _ in LANGS]
 # 可以在設定裡開關的功能模組：(代號, 名稱, 說明)
 MODULES = [
     ("bookmark", "書籤", "加書籤、書籤清單、時間軸上的 ▼"),
-    ("clip", "剪輯與匯出", "[ 起點、終點 ]、匯出片段"),
+    ("clip", "剪輯", "[ 起點、終點 ]、匯出片段（關掉時剪輯卡只留「匯出」，匯出整部）"),
     ("screenshot", "截圖", "截圖按鈕"),
     ("subtitle", "字幕", "字幕選單、C 鍵開關、Z / X 調整字幕時間"),
     ("playlist", "清單", "收藏、播放清單（畫面右側滑出）、播完自動播下一部"),
     ("av", "聲音與畫面", "音軌、聲音延遲、畫面調整、旋轉翻轉、影音資訊"),
-    ("recent", "最近開啟", "影片卡「開啟檔案」旁的 ▾，列出最近開過的影片"),
+    ("recent", "最近開啟", "「開啟檔案 ▾」裡列出最近開過的影片"),
+    ("canvas", "擴展畫布", "在影片外圍加灰色區域（給 AI 補畫面用）、遮罩影片、整個資料夾批量處理"),
 ]
+MODULES_OFF = ("canvas",)   # 一般人用不到的功能：預設關掉，要用的人在設定裡打開
+
+# 擴展畫布：四邊各加幾像素（上、下、左、右）、灰色值、補到幾的倍數、要不要遮罩影片
+CANVAS_SIDES = [("top", "上"), ("bottom", "下"), ("left", "左"), ("right", "右")]
+CANVAS_ALIGNS = [(0, "不對齊"), (8, "8 的倍數"), (16, "16 的倍數"), (32, "32 的倍數（H3）"),
+                 (64, "64 的倍數")]
+CANVAS_RATIOS = [("自由", None), ("16:9", (16, 9)), ("9:16", (9, 16)), ("3:2", (3, 2)),
+                 ("2:3", (2, 3)), ("4:3", (4, 3)), ("3:4", (3, 4))]
+CANVAS_DEFAULT = {"top": 0, "bottom": 0, "left": 0, "right": 0, "gray": 128, "align": 0,
+                  "mask": False, "ratio": "自由", "out_dir": ""}
+CANVAS_MAX = 8192
+# mp4 可以直接放進去的聲音格式（其他格式改存 mkv，聲音才能原封不動）
+MP4_AUDIO = {"aac", "mp3", "ac3", "eac3", "opus", "flac", "alac"}
 RESUME_FILE = os.path.join(DATA_DIR, "resume.json")   # 續播：每部影片上次看到哪裡
 RESUME_MAX = 300          # 最多記幾部（太舊的自動丟掉）
 RESUME_MIN_LEN = 60       # 太短的影片（1 分鐘內）不記
@@ -311,7 +325,7 @@ DEFAULT_SETTINGS = {
     "convert_dir": "",
     "last_open_dir": "",         # 上次開檔案的資料夾
     "last_sub_dir": "",          # 上次載入字幕檔的資料夾
-    "modules": {m[0]: True for m in MODULES},
+    "modules": {m[0]: m[0] not in MODULES_OFF for m in MODULES},
     "volume": 80,
     "always_on_top": False,      # 視窗永遠在最上層（不會被其他程式、資料夾蓋住）
     "pl_clear_on_close": True,   # 關掉程式時清空播放清單
@@ -328,15 +342,24 @@ DEFAULT_SETTINGS = {
     "sub_langs": list(LANG_NAMES),  # 字幕優先語言（依序：繁中、簡中、英文、日文、韓文）
     "sub_scale": 100,            # 字幕大小 %
     "sub_pos": 100,              # 字幕位置（100 = 最下面）
-    "theme": "米白橄欖",          # 主題色
+    "theme": "原始風格",          # 主題色（"自訂" = 用 custom_theme 的五個顏色）
+    "custom_theme": {},          # 自訂主題：bg 背景、card 卡片、ac 主色、pt 點綴色、tx 文字
+    "ui_font": "",               # 介面字型（空白 = 預設的微軟正黑體）
+    "ui_size": "中",             # 字大小：小 / 中 / 大
+    "canvas": dict(CANVAS_DEFAULT),  # 擴展畫布：所有影片共用的數值
+    "canvas_files": {},          # 擴展畫布：個別影片自己的數值 {路徑: {上下左右}}
 }
 
-# ---------- 主題色（七組彩虹色階，都是很淺的米白底） ----------
+# ---------- 主題色 ----------
 FONT = "Microsoft JhengHei UI"
 MONO = "Consolas"
 # bg 背景、card 卡片、bd 外框、ac 主色、acs 主色淡底、pt 點綴色、pts 點綴淡底、ptt 點綴文字、
 # tx 文字、mu 次要文字、so 一般按鈕底色
 THEMES = {
+    # 原始風格：白底（淡灰背景、純白卡片），亮橘色進度、藍色片段框
+    "原始風格": dict(bg="#eef0f2", card="#ffffff", bd="#dcdfe3", ac="#ff7a00", acs="#ffe7cf",
+                 pt="#1e88e5", pts="#d6e8fb", ptt="#0d4f8c", tx="#1f2328", mu="#6b7078",
+                 so="#f0f2f4", clip="#1e88e5", clip_bg="#d6e8fb"),
     "豆沙玫瑰": dict(bg="#faf6f3", card="#fffdfb", bd="#ece2dc", ac="#b5676b", acs="#f4e1e1",
                  pt="#9cc6df", pts="#e3eff6", ptt="#2f5f7c", tx="#3a3230", mu="#8f8480",
                  so="#f3ebe6"),
@@ -346,9 +369,6 @@ THEMES = {
     "米白橄欖": dict(bg="#f9f7f1", card="#fefdf9", bd="#e8e3d7", ac="#7d8752", acs="#e6efd9",
                  pt="#9cc6df", pts="#e3eff6", ptt="#2f5f7c", tx="#3a382f", mu="#8d887a",
                  so="#f0ece2"),
-    "深橄欖": dict(bg="#f6f4ec", card="#fcfbf6", bd="#e2e0d0", ac="#66703d", acs="#e2e6cf",
-                pt="#b0d2e5", pts="#e1eef5", ptt="#2c5a73", tx="#2f3127", mu="#86856f",
-                so="#ebeadb"),
     "淡天藍": dict(bg="#f8f7f2", card="#fefefb", bd="#e3e5e2", ac="#5e9cc4", acs="#e1eef6",
                 pt="#8d9763", pts="#e9ecdc", ptt="#4f5630", tx="#33363a", mu="#858a8c",
                 so="#ebefef"),
@@ -358,16 +378,18 @@ THEMES = {
     "薰衣草": dict(bg="#f9f7f4", card="#fffefc", bd="#e7e2e6", ac="#8a76ad", acs="#ebe5f3",
                 pt="#8d9763", pts="#e9ecdc", ptt="#4f5630", tx="#35313a", mu="#8a8490",
                 so="#f0ecef"),
-    # 原始風格：最早版本的配色（亮橘色進度、藍色片段框、灰米色底）
-    "原始風格": dict(bg="#f3f1ec", card="#fbfaf7", bd="#d8d2c7", ac="#ff7a00", acs="#ffe7cf",
-                 pt="#1e88e5", pts="#d6e8fb", ptt="#0d4f8c", tx="#262626", mu="#756f66",
-                 so="#ebe7df", clip="#1e88e5", clip_bg="#d6e8fb"),
     # 深色風格：晚上看影片不刺眼
     "深色風格": dict(bg="#18191c", card="#232428", bd="#36383e", ac="#e0a15c", acs="#433524",
                  pt="#6fa8dc", pts="#25313d", ptt="#a9cdef", tx="#e6e4e0", mu="#9a968e",
                  so="#2f3136", dark=True),
 }
-DEFAULT_THEME = "米白橄欖"
+DEFAULT_THEME = "原始風格"
+OLD_THEMES = {"深橄欖": "米白橄欖"}    # 拿掉的主題 → 換成哪一個
+CUSTOM_THEME = "自訂"
+# 自訂主題只挑這五個顏色，其他自動算
+CUSTOM_KEYS = [("bg", "背景", "整個視窗的底色"), ("card", "卡片", "按鈕、時間軸所在的卡片"),
+               ("ac", "主色", "播放鍵、進度、選到的項目"), ("pt", "點綴色", "緩衝、小標籤"),
+               ("tx", "文字", "一般文字")]
 T = {}   # 目前的主題色（換主題時整個換掉，畫面元件會重新上色）
 
 C_STAR = "#e5484d"          # 我的書籤（紅色倒三角形，不跟著主題換）
@@ -382,14 +404,71 @@ def _mix(a, b, t):
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ca, cb))
 
 
-def set_theme(name):
-    """換主題：更新 T 和時間軸用的顏色"""
+def is_hex(c):
+    return isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) is not None
+
+
+def valid_custom(c):
+    """自訂主題的五個顏色都有、格式也對"""
+    return isinstance(c, dict) and all(is_hex(c.get(k)) for k, _, _ in CUSTOM_KEYS)
+
+
+def luminance(c):
+    """顏色的亮度（0 黑 ~ 1 白，照 WCAG 的算法）"""
+    c = c.lstrip("#")
+    out = []
+    for i in (0, 2, 4):
+        v = int(c[i:i + 2], 16) / 255
+        out.append(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2]
+
+
+def contrast(a, b):
+    """兩個顏色的對比（1 ~ 21，文字至少要 4.5 才好讀）"""
+    la, lb = luminance(a), luminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+def derive_theme(c):
+    """自訂主題：從五個顏色算出整組主題色（深色、淺色自動判斷）"""
+    bg, card, ac, pt, tx = (c[k].lower() for k in ("bg", "card", "ac", "pt", "tx"))
+    dark = luminance(bg) < 0.25
+    return dict(bg=bg, card=card, ac=ac, pt=pt, tx=tx,
+                bd=_mix(card, tx, 0.14 if dark else 0.11),
+                acs=_mix(ac, card, 0.72 if dark else 0.8),
+                pts=_mix(pt, card, 0.72 if dark else 0.78),
+                ptt=_mix(pt, "#ffffff" if dark else tx, 0.45),
+                mu=_mix(tx, bg, 0.42),
+                so=_mix(card, tx, 0.08 if dark else 0.055),
+                dark=dark)
+
+
+def theme_problems(c):
+    """自訂主題看起來會有問題的地方（文字太淡、按鈕字看不清楚…）"""
+    out = []
+    if contrast(c["tx"], c["card"]) < 4.5:
+        out.append("文字和卡片顏色太接近，字會看不清楚")
+    if contrast(c["tx"], c["bg"]) < 3:
+        out.append("文字和背景顏色太接近")
+    if contrast("#ffffff", c["ac"]) < 2.5:
+        out.append("主色太淺，主色按鈕上的白字會看不清楚")
+    if contrast(c["ac"], c["card"]) < 1.6:
+        out.append("主色和卡片太接近，進度條、選到的項目不明顯")
+    return out
+
+
+def set_theme(name, custom=None):
+    """換主題：更新 T 和時間軸用的顏色（name 是「自訂」時用 custom 的五個顏色）"""
     global C_PANEL, C_PANEL_LINE, C_TRACK, C_BUFFER, C_PLAYED, C_CLIP, C_CLIP_BG
     global C_SITE, C_SITE_LINE, C_SB, C_SB_THUMB, C_RULER, C_RULER_TEXT, C_HEAD
-    base = THEMES.get(name) or THEMES[DEFAULT_THEME]
+    if name == CUSTOM_THEME and valid_custom(custom):
+        base = derive_theme(custom)
+    else:
+        name = name if name in THEMES else DEFAULT_THEME
+        base = THEMES[name]
     T.clear()
     T.update(base)
-    T["name"] = name if name in THEMES else DEFAULT_THEME
+    T["name"] = name
     T["ac_h"] = _mix(base["ac"], "#ffffff" if base.get("dark") else "#000000", 0.15)
     T["so_h"] = _mix(base["so"], base["tx"], 0.08)
     T["danger"] = "#ff6b61" if base.get("dark") else "#b5403a"
@@ -412,15 +491,123 @@ def set_theme(name):
 set_theme(DEFAULT_THEME)
 
 FONTS = {}
+DEFAULT_FONT = FONT
+FONT_SIZES = [("小", 0.9), ("中", 1.0), ("大", 1.15)]
+# 共用字型：(種類, 大小, 粗細)。種類 0 = 介面字型、1 = 等寬字（時間數字）、2 = 符號（播放鍵的圖示）。
+# 等寬字和符號不跟著換字型，只跟著換大小
+FONT_SPEC = dict(ui=(0, 13, "normal"), b=(0, 13, "bold"), small=(0, 12, "normal"),
+                 tiny=(0, 11, "normal"), head=(0, 12, "bold"), sec=(0, 14, "bold"),
+                 title=(0, 18, "bold"), big=(0, 20, "bold"), mono=(1, 13, "normal"),
+                 mono_b=(1, 13, "bold"), mono_s=(1, 12, "normal"), clock=(1, 24, "bold"),
+                 play=(2, 20, "normal"), seek=(2, 16, "normal"), track=(2, 13, "normal"))
+# ⏮ ⏪ ⏸ ⏩ ⏭ 用一般字型時，Windows 會拿彩色表情符號的字型來畫（箭頭外面多一個方框），
+# 指定用「Segoe UI Symbol」就是乾淨的箭頭
+ICON_FONT = "Segoe UI Symbol"
+
+
+def font_family(kind):
+    return (FONT, MONO, ICON_FONT)[kind]
+# tk 原生元件（選單、清單、狀態列）用的字型：大小是點數
+TK_FONT_SPEC = dict(tk9=9, tk10=10)
 
 
 def make_fonts():
     """建立共用字型（要在建立主視窗之後）"""
-    F = ctk.CTkFont
-    FONTS.update(ui=F(FONT, 13), b=F(FONT, 13, "bold"), small=F(FONT, 12),
-                 tiny=F(FONT, 11), head=F(FONT, 12, "bold"), sec=F(FONT, 14, "bold"),
-                 title=F(FONT, 18, "bold"), big=F(FONT, 20, "bold"), mono=F(MONO, 13),
-                 mono_b=F(MONO, 13, "bold"), mono_s=F(MONO, 12), clock=F(MONO, 24, "bold"))
+    global ICON_FONT
+    if ICON_FONT not in tkfont.families():
+        ICON_FONT = FONT
+    for name, (kind, size, weight) in FONT_SPEC.items():
+        FONTS[name] = ctk.CTkFont(font_family(kind), size, weight)
+    for name, size in TK_FONT_SPEC.items():
+        FONTS[name] = tkfont.Font(family=FONT, size=size)
+
+
+def apply_fonts(family="", size="中"):
+    """換介面字型、字大小：已經建好的元件會自己跟著換"""
+    global FONT
+    if family and family not in tkfont.families():
+        family = ""                # 字型被移除了：用預設
+    FONT = family or DEFAULT_FONT
+    scale = dict(FONT_SIZES).get(size, 1.0)
+    if not FONTS:
+        return
+    for name, (kind, base, weight) in FONT_SPEC.items():
+        FONTS[name].configure(family=font_family(kind), size=round(base * scale))
+    for name, base in TK_FONT_SPEC.items():
+        FONTS[name].configure(family=FONT, size=round(base * scale))
+    refit_options()
+
+
+_CJK_FONTS = None
+
+
+def cjk_fonts():
+    """電腦裡有中文字的字型（直書用的 @ 開頭的不算）"""
+    global _CJK_FONTS
+    if _CJK_FONTS is not None:
+        return _CJK_FONTS
+    found = set()
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class LOGFONTW(ctypes.Structure):
+            _fields_ = [("lfHeight", wintypes.LONG), ("lfWidth", wintypes.LONG),
+                        ("lfEscapement", wintypes.LONG), ("lfOrientation", wintypes.LONG),
+                        ("lfWeight", wintypes.LONG), ("lfItalic", wintypes.BYTE),
+                        ("lfUnderline", wintypes.BYTE), ("lfStrikeOut", wintypes.BYTE),
+                        ("lfCharSet", wintypes.BYTE), ("lfOutPrecision", wintypes.BYTE),
+                        ("lfClipPrecision", wintypes.BYTE), ("lfQuality", wintypes.BYTE),
+                        ("lfPitchAndFamily", wintypes.BYTE), ("lfFaceName", wintypes.WCHAR * 32)]
+        proc = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.POINTER(LOGFONTW), ctypes.c_void_p,
+                                  wintypes.DWORD, wintypes.LPARAM)
+
+        def cb(lf, _tm, _type, _lp):
+            name = lf.contents.lfFaceName
+            if name and not name.startswith("@"):
+                found.add(name)
+            return 1
+        cb_ptr = proc(cb)
+        gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
+        user.GetDC.restype = ctypes.c_void_p
+        gdi.EnumFontFamiliesExW.argtypes = [ctypes.c_void_p, ctypes.POINTER(LOGFONTW), proc,
+                                            wintypes.LPARAM, wintypes.DWORD]
+        user.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        gdi.CreateFontW.restype = ctypes.c_void_p
+        gdi.SelectObject.restype = ctypes.c_void_p
+        gdi.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        gdi.DeleteObject.argtypes = [ctypes.c_void_p]
+        gdi.GetGlyphIndicesW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int,
+                                         ctypes.POINTER(wintypes.WORD), wintypes.DWORD]
+        hdc = user.GetDC(None)
+        try:
+            for charset in (136, 134):     # 繁體中文（Big5）、簡體中文（GB2312）
+                lf = LOGFONTW()
+                lf.lfCharSet = charset
+                gdi.EnumFontFamiliesExW(hdc, ctypes.byref(lf), cb_ptr, 0, 0)
+            # Windows 會把「借別的字型顯示中文」的字型也算進來：真的去查字型裡有沒有這些字
+            sample = "播放器開啟檔案影片設定"
+            ok = set()
+            for name in found:
+                hf = gdi.CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, name)
+                if not hf:
+                    continue
+                old = gdi.SelectObject(hdc, hf)
+                buf = (wintypes.WORD * len(sample))()
+                n = gdi.GetGlyphIndicesW(hdc, sample, len(sample), buf, 1)
+                gdi.SelectObject(hdc, old)
+                gdi.DeleteObject(hf)
+                if n == len(sample) and all(g != 0xFFFF for g in buf):
+                    ok.add(name)
+            found = ok
+        finally:
+            user.ReleaseDC(None, hdc)
+    except Exception:
+        found = set()
+    have = set(tkfont.families())
+    skip = {"System", "Terminal", "Fixedsys"}     # 舊式點陣字，不能縮放
+    _CJK_FONTS = sorted(n for n in found if n in have and n not in skip)
+    return _CJK_FONTS
 
 
 def style(kind):
@@ -872,8 +1059,18 @@ def load_settings():
             s.update({k: v for k, v in data.items() if k in s})
     except (OSError, ValueError):
         pass
-    if s["theme"] not in THEMES:
+    s["theme"] = OLD_THEMES.get(s["theme"], s["theme"])
+    if not valid_custom(s["custom_theme"]):
+        s["custom_theme"] = {}
+    if s["theme"] not in THEMES and not (s["theme"] == CUSTOM_THEME and s["custom_theme"]):
         s["theme"] = DEFAULT_THEME
+    if s["ui_size"] not in dict(FONT_SIZES):
+        s["ui_size"] = "中"
+    if not isinstance(s["ui_font"], str):
+        s["ui_font"] = ""
+    s["canvas"] = canvas_clean(s["canvas"])
+    files = s["canvas_files"] if isinstance(s["canvas_files"], dict) else {}
+    s["canvas_files"] = {k: canvas_sides(v) for k, v in files.items() if isinstance(k, str)}
     return s
 
 
@@ -1229,7 +1426,7 @@ class Tooltip:
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
         self.label = tk.Label(self.win, relief="solid", borderwidth=1, padx=8, pady=3,
-                              justify="left", font=(FONT, 9))
+                              justify="left", font=FONTS["tk9"])
         self.label.pack()
 
     def show(self, x, y, text):
@@ -1268,6 +1465,36 @@ def ui_card(parent, on="bg", radius=14):
     return styled(f, "card", on)
 
 
+_OPTIONS = []    # 建過的下拉選單（換字型、字大小時重新算寬度）
+
+
+def fit_option(o, width=None):
+    """下拉選單的寬度：至少是原本設定的寬度，字太寬時（大字、寬的字型）自動加寬"""
+    if width is not None:
+        o._base_w = width
+        _OPTIONS.append(o)
+    try:
+        vals = list(o.cget("values")) + [o.get()]
+        need = max((FONTS["ui"].measure(str(v)) for v in vals if v), default=0) + 46
+        w = max(o._base_w, need)
+        if int(o.cget("width")) != w:
+            o.configure(width=w)
+    except (tk.TclError, AttributeError):
+        pass
+
+
+def refit_options():
+    alive = []
+    for o in _OPTIONS:
+        try:
+            if o.winfo_exists():
+                fit_option(o)
+                alive.append(o)
+        except tk.TclError:
+            pass
+    _OPTIONS[:] = alive
+
+
 def ui_option(parent, values, value=None, command=None, width=110, on="card"):
     o = ctk.CTkOptionMenu(parent, values=values, command=command, width=width, height=32,
                           corner_radius=10, font=FONTS["ui"], dropdown_font=FONTS["ui"],
@@ -1275,6 +1502,7 @@ def ui_option(parent, values, value=None, command=None, width=110, on="card"):
     styled(o, "option", on)
     if value is not None:
         o.set(value)
+    fit_option(o, width)
     return o
 
 
@@ -1308,7 +1536,7 @@ def ui_slider(parent, lo, hi, value, command=None, width=170, on="card"):
 
 def ui_menu(parent):
     """右鍵 / 下拉選單（tk 內建選單，配上主題色）"""
-    return tk.Menu(parent, tearoff=False, font=(FONT, 10), bg=T["card"], fg=T["tx"],
+    return tk.Menu(parent, tearoff=False, font=FONTS["tk10"], bg=T["card"], fg=T["tx"],
                    activebackground=T["acs"], activeforeground=T["tx"], bd=1,
                    relief="solid", disabledforeground=T["mu"])
 
@@ -2382,6 +2610,84 @@ class TabDialog(Dialog):
         self.destroy()
 
 
+class ExportRangeDialog(Dialog):
+    """匯出視窗：最上面選範圍（片段 / 整部），下面的選項跟著範圍換。
+    同一個範圍有好幾種做法時，上面再多一排分頁"""
+
+    def __init__(self, parent, title, ranges, current):
+        """ranges：[(代號, 顯示文字, 可不可以選, 分頁, 預設分頁)]
+        分頁：[(代號, 名稱, 可不可以用, 不能用的原因, 建立內容的函式(視窗, 框) → 選項物件)]"""
+        super().__init__(parent, title)
+        self.result = None
+        self.ranges = {r[0]: r for r in ranges}
+        self.range_key = self.key = self.panel = None
+        self.tabs, self.tab_btns = {}, {}
+        box = self.section("範圍")
+        self.range_var = tk.StringVar(value=current)
+        self.range_btns = {}
+        for key, text, enabled, _tabs, _default in ranges:
+            rb = ctk.CTkRadioButton(box, text=text, value=key, variable=self.range_var,
+                                    font=FONTS["ui"], radiobutton_width=18,
+                                    radiobutton_height=18,
+                                    command=lambda: self.show_range(self.range_var.get()))
+            styled(rb, "radio")
+            if not enabled:
+                rb.configure(state="disabled")
+            rb.pack(anchor="w", pady=2)
+            self.range_btns[key] = rb
+        # 用 tk 的框：CTk 的空框預設有 200 高，沒有分頁時會空出一大塊
+        self.tab_area = styled(tk.Frame(self.body, bd=0, highlightthickness=0), "tkbg")
+        self.tab_area.pack(fill="x")
+        self.content = ui_frame(self.body, on="bg")
+        self.content.pack(fill="both", expand=True)
+        self.buttons([("取消", self.destroy, "btn"), ("下一步", self.ok, "btn_primary")])
+        self.show_range(current)
+        self.wait_window(self)
+
+    def show_range(self, rk):
+        if rk == self.range_key:
+            return
+        self.range_key = rk
+        self.range_var.set(rk)
+        _key, _text, _enabled, tabs, default = self.ranges[rk]
+        self.tabs = {t[0]: t for t in tabs}
+        for w in self.tab_area.winfo_children():
+            w.destroy()
+        self.tab_btns = {}
+        if len(tabs) > 1:
+            bar = ui_frame(self.tab_area, on="bg")
+            bar.pack(fill="x")
+            for key, label, enabled, why, build in tabs:
+                b = ui_button(bar, label, lambda k=key: self.show(k), on="bg", height=34,
+                              width=110)
+                b.pack(side="left", padx=(0, 6))
+                if not enabled:
+                    b.configure(state="disabled")
+                self.tab_btns[key] = b
+            whys = [f"{label}：{why}" for key, label, enabled, why, build in tabs if not enabled]
+            ui_label(self.tab_area, "變暗的分頁現在不能用 — " + "；".join(whys) if whys else "",
+                     kind="muted", font=FONTS["small"], wraplength=520, justify="left",
+                     on="bg").pack(anchor="w", pady=(6, 10))
+        self.key = None
+        self.show(default)
+
+    def show(self, key):
+        if key == self.key:
+            return
+        for w in self.content.winfo_children():
+            w.destroy()
+        self.key = key
+        self.panel = self.tabs[key][4](self, self.content)
+        for k, b in self.tab_btns.items():
+            if b.cget("state") == "disabled":
+                continue
+            styled(b, "btn_primary" if k == key else "btn", "bg")
+
+    def ok(self):
+        self.result = dict(self.panel.result(), tab=self.key, range=self.range_key)
+        self.destroy()
+
+
 # ---------- 匯出字幕視窗 ----------
 class SubExportDialog(Dialog):
     def __init__(self, parent, sources, clip):
@@ -2448,8 +2754,8 @@ class SettingsDialog(Dialog):
         self.app = app
         self.s = copy.deepcopy(app.settings)
         self.vals = {}
-        self.geometry("680x720")
-        self.minsize(560, 360)
+        self.geometry("880x720")
+        self.minsize(700, 420)
         self.body.pack_configure(padx=0, pady=0)
 
         # 「儲存 / 取消」固定在最下面
@@ -2459,69 +2765,74 @@ class SettingsDialog(Dialog):
         ui_button(bottom, "儲存", self.save, kind="btn_primary", on="bg",
                   width=84).pack(side="right", padx=8)
 
-        # 最上面一排：點了就捲到那一區
-        nav = ui_frame(self.body, on="bg")
-        nav.pack(side="top", fill="x", padx=18, pady=(12, 0))
-        self.cards = {}
+        # 左邊：分組的頁面清單；右邊：目前這一頁（一頁裡可以有好幾區）
+        sub_page = "字幕"
+        sub_secs = [("字幕", self.build_subtitle)]
+        upd_page = "外掛與更新" if ADDON_FOUND else "更新與環境檢查"
+        upd_secs = [("外掛", self.build_addons)] if ADDON_FOUND else []
+        upd_secs += [("更新", self.build_update), ("環境檢查", self.build_env_card)]
+        media = [(sub_page, sub_secs)]
+        media += [("存檔與截圖", [("存檔位置", self.build_dirs), ("截圖", self.build_shot)])]
+        self.groups = [
+            ("一般", [("外觀", [("主題色", self.build_theme), ("自訂主題", self.build_custom),
+                              ("字型與字大小", self.build_font), ("視窗", self.build_window)]),
+                    ("功能與卡片", [("顯示哪些功能", self.build_modules),
+                               ("全螢幕工具列", self.build_fs)]),
+                    ("播放", [("播放", self.build_play)]),
+                    ("播放清單", [("播放清單", self.build_playlist)])]),
+            ("媒體", media),
+            ("進階", [("快捷鍵", [("快捷鍵", self.build_hotkeys)]), (upd_page, upd_secs)]),
+        ]
+        self.upd_page = upd_page
+        self.cards = {}       # 頁名 → 那一頁的框
         self.nav_btns = {}
-        titles = ["主題色", "視窗", "播放", "播放清單", "存檔位置", "截圖", "顯示哪些功能",
-                  "全螢幕工具列", "字幕", "快捷鍵", "更新", "環境檢查", "使用說明"]
-        # 有外掛時，「外掛」和外掛的設定排在全螢幕工具列後面
-        extra = ["外掛"] if ADDON_FOUND else []
-        at = titles.index("全螢幕工具列") + 1
-        titles[at:at] = extra
-        self.current = titles[0]       # 分頁：一次只顯示一區
-        per_row = (len(titles) + 1) // 2      # 太多了排一排放不下，分成兩排
-        line = None
-        for i, t in enumerate(titles):
-            if i % per_row == 0:
-                line = ui_frame(nav, on="bg")
-                line.pack(side="top", anchor="w", pady=(0 if i == 0 else 5, 0))
-            b = ui_button(line, t, lambda t=t: self.jump(t), on="bg", height=28,
-                          font=FONTS["small"])
-            b.pack(side="left", padx=(0, 5))
-            self.nav_btns[t] = b
-            if t == "更新" and getattr(app, "updates", None) or \
-                    t == "環境檢查" and app.update_reminder() and not getattr(app, "updates", None):
-                d = int(8 * app.S)
-                dot = tk.Canvas(nav, width=d, height=d, highlightthickness=0, bd=0, bg=T["so"])
-                dot.create_oval(0, 0, d - 1, d - 1, fill="#e5484d", outline="")
-                dot.place(in_=b, relx=1.0, rely=0.0, x=-int(5 * app.S), y=int(4 * app.S),
-                          anchor="ne")
+        side = ui_frame(self.body, on="bg")
+        side.pack(side="left", fill="y", padx=(14, 0), pady=(12, 0))
+        for gi, (group, pages) in enumerate(self.groups):
+            if gi:
+                styled(tk.Frame(side, height=1, bd=0, highlightthickness=0), "tkdivider").pack(
+                    fill="x", pady=(10, 4))
+            ui_label(side, group, kind="muted", font=FONTS["head"], anchor="w", on="bg").pack(
+                fill="x", padx=(10, 0), pady=(2, 2))
+            for name, _secs in pages:
+                b = ui_button(side, name, lambda t=name: self.jump(t), kind="btn_ghost",
+                              on="bg", height=32, width=150)
+                b.configure(anchor="w")
+                b.pack(fill="x", pady=1)
+                self.nav_btns[name] = b
+        if getattr(app, "updates", None) or app.update_reminder():
+            b = self.nav_btns[upd_page]
+            d = int(8 * app.S)
+            dot = tk.Canvas(side, width=d, height=d, highlightthickness=0, bd=0, bg=T["bg"])
+            dot.create_oval(0, 0, d - 1, d - 1, fill="#e5484d", outline="")
+            dot.place(in_=b, relx=1.0, rely=0.5, x=-int(10 * app.S), anchor="e")
 
-        self.page = ctk.CTkScrollableFrame(self.body, corner_radius=0)
+        right = ui_frame(self.body, on="bg")
+        right.pack(side="left", fill="both", expand=True, pady=(12, 0))
+        self.page_title = ui_label(right, "", font=FONTS["title"], anchor="w", on="bg")
+        self.page_title.pack(fill="x", padx=(20, 8))
+        self.page = ctk.CTkScrollableFrame(right, corner_radius=0)
         styled(self.page, "scroll", on="bg")
-        self.page.pack(side="top", fill="both", expand=True, padx=6, pady=(10, 0))
+        self.page.pack(side="top", fill="both", expand=True, padx=6, pady=(6, 0))
 
         # 一次建好 200 多個元件要 1 秒多：先建打開時看得到的第一頁就顯示視窗，
         # 其他頁在視窗出現後一頁一頁接著建（使用者幾乎感覺不到）
-        self.todo = [("主題色", self.build_theme),
-                     ("視窗", lambda f: self.switch(
-                         f, "always_on_top", "視窗永遠在最上層",
-                         "打開後，其他程式和資料夾不會蓋住播放器（一邊看影片一邊做別的事時好用）")),
-                     ("播放", self.build_play),
-                     ("播放清單", lambda f: self.switch(
-                         f, "pl_clear_on_close", "關掉程式時清空播放清單",
-                         "想留下來的清單，可以先在播放清單按「保留」存到收藏")),
-                     ("存檔位置", self.build_dirs), ("截圖", self.build_shot),
-                     ("顯示哪些功能", self.build_modules), ("全螢幕工具列", self.build_fs),
-                     ("字幕", self.build_subtitle),
-                     ("快捷鍵", self.build_hotkeys), ("更新", self.build_update),
-                     ("環境檢查", self.build_env_card),
-                     ("使用說明", self.build_help)]
-        extra = [("外掛", self.build_addons)] if ADDON_FOUND else []
-        at = [t for t, _ in self.todo].index("全螢幕工具列") + 1
-        self.todo[at:at] = extra
+        self.todo = [pg for _g, pages in self.groups for pg in pages]
+        self.current = self.todo[0][0]
         self.build_next()
-        self.mark_nav()
+        self.jump(self.current)
 
     def _show(self):
         super()._show()
         self.after(40, self.build_later)     # 視窗畫出來之後，才接著建其他區
 
     def build_next(self):
-        title, fn = self.todo.pop(0)
-        fn(self.card(title))
+        """建好一整頁（裡面的每一區各是一張卡片；只有一區的頁就不再寫一次標題）"""
+        name, secs = self.todo.pop(0)
+        frame = ui_frame(self.page, on="bg")
+        self.cards[name] = frame
+        for title, fn in secs:
+            fn(self.section(title if len(secs) > 1 else None, parent=frame))
 
     def build_later(self):
         """視窗出現後，一次建一區（中間讓畫面喘口氣，才不會卡住）"""
@@ -2537,25 +2848,27 @@ class SettingsDialog(Dialog):
         self.env_box = f
         self.build_env()
 
-    def card(self, title):
-        inner = self.section(title, parent=self.page)
-        self.cards[title] = inner.master
-        if title != self.current:
-            inner.master.pack_forget()      # 不是目前這一頁：先藏起來
-        return inner
+    def page_of(self, title):
+        """頁名，或某一區的名字（例如「截圖」）→ 它所在的頁名"""
+        for _g, pages in self.groups:
+            for name, secs in pages:
+                if title == name or any(t == title for t, _ in secs):
+                    return name
+        return None
 
     def jump(self, title):
-        """切到某一頁"""
-        self.current = title
-        while self.todo and title not in self.cards:   # 還沒建好的話，建到這一頁為止
-            self.build_next()
-        card = self.cards.get(title)
-        if card is None:
+        """切到某一頁（也可以給某一區的名字，會切到那一區所在的頁）"""
+        name = self.page_of(title)
+        if name is None:
             return
-        for c in self.cards.values():
-            if c is not card:
+        self.current = name
+        while self.todo and name not in self.cards:   # 還沒建好的話，建到這一頁為止
+            self.build_next()
+        for n, c in self.cards.items():
+            if n != name:
                 c.pack_forget()
-        card.pack(fill="x", pady=(0, 10), padx=(6, 8))
+        self.cards[name].pack(fill="x")
+        self.page_title.configure(text=name)
         self.page._parent_canvas.yview_moveto(0)
         self.mark_nav()
 
@@ -2563,8 +2876,10 @@ class SettingsDialog(Dialog):
         """目前這一頁的按鈕用主色"""
         for t, b in self.nav_btns.items():
             on = t == self.current
-            b.configure(**style("btn_primary" if on else "btn"),
-                        font=FONTS["b" if on else "small"])
+            b.configure(**style("btn_primary" if on else "btn_ghost"),
+                        font=FONTS["b" if on else "ui"])
+            if not on:
+                b.configure(text_color=T["tx"])
 
     def section(self, title=None, parent=None):
         card = ui_card(parent or self.body, on="bg", radius=12)
@@ -2620,30 +2935,210 @@ class SettingsDialog(Dialog):
         o.pack(side="right")
         return o
 
-    # ----- 主題色 -----
+    # ----- 外觀：主題色 -----
     def build_theme(self, f):
         grid = ui_frame(f)
         grid.pack(anchor="w")
         self.theme = self.s.get("theme", DEFAULT_THEME)
+        self.custom = dict(self.s.get("custom_theme") or {})
+        if not valid_custom(self.custom):    # 還沒做過自訂主題：從目前的主題開始改
+            base = THEMES.get(self.theme, THEMES[DEFAULT_THEME])
+            self.custom = {k: base[k] for k, _, _ in CUSTOM_KEYS}
         self.theme_btns = {}
-        for i, (name, c) in enumerate(THEMES.items()):
-            dark = c.get("dark")      # 深色風格：用深底色、亮色字，一看就知道是深色
+        names = list(THEMES) + [CUSTOM_THEME]
+        for i, name in enumerate(names):
             b = ctk.CTkButton(grid, text=name, width=112, height=34, corner_radius=17,
-                              font=FONTS["small"], fg_color=c["bg"] if dark else c["ac"],
-                              hover_color=_mix(c["bg"] if dark else c["ac"], "#000000", 0.15),
-                              text_color=c["ac"] if dark else "#ffffff",
-                              border_color=T["tx"], bg_color=T["card"],
+                              font=FONTS["small"], border_color=T["tx"], bg_color=T["card"],
                               command=lambda n=name: self.pick_theme(n))
             b.grid(row=i // 4, column=i % 4, padx=(0, 8), pady=4, sticky="w")
             self.theme_btns[name] = b
+            self.color_theme_btn(name)
         self.pick_theme(self.theme)
-        self.note(f, "按「儲存」後整個程式會換成這組顏色。")
+        self.note(f, "按「儲存」後整個程式會換成這組顏色。「自訂」用下面自己挑的顏色。")
+
+    def color_theme_btn(self, name):
+        """主題按鈕塗上那個主題的顏色（深色主題用深底色、亮色字，一看就知道是深色）"""
+        c = derive_theme(self.custom) if name == CUSTOM_THEME else THEMES[name]
+        dark = c.get("dark")
+        fill = c["bg"] if dark else c["ac"]
+        self.theme_btns[name].configure(
+            fg_color=fill, hover_color=_mix(fill, "#000000", 0.15),
+            text_color=c["ac"] if dark else
+            ("#ffffff" if contrast("#ffffff", fill) >= 2.5 else c["tx"]))
 
     def pick_theme(self, name):
         self.theme = name
         for n, b in self.theme_btns.items():
             b.configure(border_width=3 if n == name else 0,
                         text=("✓ " + n) if n == name else n)
+
+    # ----- 外觀：自訂主題 -----
+    def build_custom(self, f):
+        self.note(f, "挑五個顏色，其他顏色（外框、淡色底、次要文字…）會自動算好；"
+                     "深色或淺色也會自動判斷。改了顏色會自動選用「自訂」。")
+        cols = ui_frame(f)
+        cols.pack(fill="x", pady=(8, 0))
+        left = ui_frame(cols)
+        left.pack(side="left", fill="y")
+        self.swatches = {}
+        for key, name, hint in CUSTOM_KEYS:
+            r = ui_frame(left)
+            r.pack(fill="x", pady=3)
+            b = ctk.CTkButton(r, text="", width=96, height=30, corner_radius=8,
+                              font=FONTS["mono_s"], border_width=1, border_color=T["bd"],
+                              command=lambda k=key: self.pick_color(k))
+            b.pack(side="left")
+            self.swatches[key] = b
+            box = ui_frame(r)
+            box.pack(side="left", padx=(10, 0))
+            ui_label(box, name, anchor="w").pack(anchor="w")
+            ui_label(box, hint, kind="muted", font=FONTS["tiny"], anchor="w").pack(anchor="w")
+        self.preview = tk.Frame(cols, bd=0, highlightthickness=0)
+        self.preview.pack(side="left", fill="both", expand=True, padx=(18, 0))
+        self.custom_warn = ui_label(f, "", font=FONTS["small"], anchor="w", justify="left",
+                                    wraplength=520, text_color=T["danger"])
+        self.custom_warn.pack(anchor="w", fill="x", pady=(8, 0))
+        bar = ui_frame(f)
+        bar.pack(fill="x", pady=(8, 0))
+        ui_button(bar, "從選的主題開始改", self.custom_from_theme).pack(side="left")
+        ui_button(bar, "匯出主題檔…", self.export_theme).pack(side="right")
+        ui_button(bar, "匯入主題檔…", self.import_theme).pack(side="right", padx=(0, 6))
+        self.show_custom()
+
+    def show_custom(self):
+        """更新色塊、預覽、提醒"""
+        c = self.custom
+        for key, b in self.swatches.items():
+            v = c[key]
+            b.configure(text=v.upper(), fg_color=v, hover_color=_mix(v, "#000000", 0.12),
+                        text_color="#000000" if luminance(v) > 0.4 else "#ffffff")
+        d = derive_theme(c)
+        p = self.preview
+        for w in p.winfo_children():
+            w.destroy()
+        p.configure(bg=d["bg"])
+        tk.Label(p, text="預覽", bg=d["bg"], fg=d["mu"], font=FONTS["tk9"]).pack(
+            anchor="w", padx=10, pady=(6, 0))
+        card = tk.Frame(p, bg=d["card"], highlightthickness=1, highlightbackground=d["bd"])
+        card.pack(fill="both", expand=True, padx=10, pady=(2, 10))
+        tk.Label(card, text="影片標題", bg=d["card"], fg=d["tx"],
+                 font=FONTS["tk10"]).pack(anchor="w", padx=10, pady=(8, 0))
+        tk.Label(card, text="次要文字　00:12:34", bg=d["card"], fg=d["mu"],
+                 font=FONTS["tk9"]).pack(anchor="w", padx=10)
+        S = self.app.S
+        bar = tk.Canvas(card, height=int(16 * S), bg=d["card"], highlightthickness=0)
+        bar.pack(fill="x", padx=10, pady=6)
+
+        def draw(e=None):
+            bar.delete("all")
+            w, h = bar.winfo_width(), bar.winfo_height()
+            y = h / 2
+            bar.create_line(4, y, w - 4, y, fill=_mix(d["so"], d["tx"], 0.07),
+                            width=max(2, int(4 * S)))
+            bar.create_line(4, y, w * 0.75, y, fill=_mix(d["pt"], d["card"], 0.25),
+                            width=max(2, int(4 * S)))
+            bar.create_line(4, y, w * 0.45, y, fill=d["ac"], width=max(2, int(4 * S)))
+        bar.bind("<Configure>", draw)
+        row = tk.Frame(card, bg=d["card"])
+        row.pack(anchor="w", padx=10, pady=(0, 10))
+        tk.Label(row, text=" ▶ 播放 ", bg=d["ac"], fg="#ffffff", font=FONTS["tk10"]).pack(
+            side="left", padx=(0, 6))
+        tk.Label(row, text=" 一般按鈕 ", bg=d["so"], fg=d["tx"], font=FONTS["tk10"]).pack(
+            side="left", padx=(0, 6))
+        tk.Label(row, text=" 標籤 ", bg=d["pts"], fg=d["ptt"], font=FONTS["tk9"]).pack(
+            side="left")
+        probs = theme_problems(c)
+        self.custom_warn.configure(text="⚠ " + "；".join(probs) if probs else "")
+        if CUSTOM_THEME in getattr(self, "theme_btns", {}):
+            self.color_theme_btn(CUSTOM_THEME)
+
+    def pick_color(self, key):
+        from tkinter import colorchooser
+        name = next(n for k, n, _ in CUSTOM_KEYS if k == key)
+        got = colorchooser.askcolor(color=self.custom[key], parent=self, title=f"選「{name}」的顏色")
+        if got and got[1]:
+            self.custom[key] = got[1].lower()
+            self.show_custom()
+            self.pick_theme(CUSTOM_THEME)
+
+    def custom_from_theme(self):
+        name = self.theme if self.theme in THEMES else DEFAULT_THEME
+        self.custom = {k: THEMES[name][k] for k, _, _ in CUSTOM_KEYS}
+        self.show_custom()
+        self.pick_theme(CUSTOM_THEME)
+
+    def export_theme(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, title="匯出主題檔", initialfile="我的主題.xftheme",
+            defaultextension=".xftheme", filetypes=[("XuanFrame 主題", "*.xftheme")])
+        if not path:
+            return
+        try:
+            save_json(path, {"app": "XuanFrame", "type": "theme", "version": 1,
+                             "colors": {k: self.custom[k] for k, _, _ in CUSTOM_KEYS}})
+        except OSError as e:
+            messagebox.showerror("匯出失敗", str(e), parent=self)
+            return
+        messagebox.showinfo("匯出主題", f"已存成：\n{path}\n\n把這個檔案傳給朋友，"
+                                    "對方在 設定 → 外觀 按「匯入主題檔…」就能用。", parent=self)
+
+    def import_theme(self):
+        path = filedialog.askopenfilename(parent=self, title="匯入主題檔",
+                                          filetypes=[("XuanFrame 主題", "*.xftheme"),
+                                                     ("全部檔案", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            colors = data.get("colors") if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            colors = None
+        if not valid_custom(colors):
+            messagebox.showerror("匯入失敗", "這不是 XuanFrame 的主題檔，或檔案壞掉了。", parent=self)
+            return
+        self.custom = {k: colors[k].lower() for k, _, _ in CUSTOM_KEYS}
+        self.show_custom()
+        self.pick_theme(CUSTOM_THEME)
+
+    # ----- 外觀：字型與字大小 -----
+    def build_font(self, f):
+        names = cjk_fonts()
+        self.font_default = f"預設（{DEFAULT_FONT}）"
+        cur = self.s.get("ui_font") or ""
+        values = [self.font_default] + [n for n in names if n != DEFAULT_FONT]
+        right = self.row(f, "字型", "只列出有中文字的字型")
+        self.font_box = ui_option(right, values, cur if cur in values else self.font_default,
+                                  command=lambda v: self.show_font_sample(), width=230)
+        self.font_box.pack(side="right")
+        right = self.row(f, "字大小", "大字時按鈕也會跟著變大")
+        self.size_pill = Pill(right, [n for n, _ in FONT_SIZES], self.s.get("ui_size", "中"),
+                              command=lambda v: self.show_font_sample())
+        self.size_pill.pack(side="right")
+        self.font_sample = ui_label(f, "", anchor="w")
+        self.font_sample.pack(anchor="w", fill="x", pady=(8, 0))
+        self.note(f, "時間數字固定用等寬字，比較好對齊。按「儲存」後整個程式一起換。")
+        self.show_font_sample()
+
+    def chosen_font(self):
+        v = self.font_box.get()
+        return "" if v == self.font_default else v
+
+    def show_font_sample(self):
+        scale = dict(FONT_SIZES).get(self.size_pill.get(), 1.0)
+        fam = self.chosen_font() or DEFAULT_FONT
+        self.font_sample.configure(text="預覽：XuanFrame 播放器　開啟檔案　快轉秒數　Aa 123",
+                                   font=ctk.CTkFont(fam, round(13 * scale)))
+
+    # ----- 外觀：視窗 -----
+    def build_window(self, f):
+        self.switch(f, "always_on_top", "視窗永遠在最上層",
+                    "打開後，其他程式和資料夾不會蓋住播放器（一邊看影片一邊做別的事時好用）")
+
+    # ----- 播放清單 -----
+    def build_playlist(self, f):
+        self.switch(f, "pl_clear_on_close", "關掉程式時清空播放清單",
+                    "想留下來的清單，可以先在播放清單按「保留」存到收藏")
 
     # ----- 存檔位置 -----
     def build_dirs(self, f):
@@ -2876,87 +3371,6 @@ class SettingsDialog(Dialog):
         self.show_hotkeys()
         self.hk_msg.configure(text="已全部恢復預設（按「儲存」後生效）")
 
-    # ----- 使用說明 -----
-    def build_help(self, f):
-        k = self.app.kname
-        sub_title = "字幕"
-        self.note(f, "點標題就能展開 / 收起。按 F1 隨時可以打開這裡。")
-        for title, text in [
-            ("開啟影片", f"・按「開啟檔案」（{k('open')}）可以一次選好幾部，全部會排進播放清單。\n"
-                       "・按「開啟資料夾」把整個資料夾的影片照檔名順序加進來（不含子資料夾）。\n"
-                       "・也可以直接把影片或資料夾拖進視窗：沒在播就直接播，正在播就只加進清單。\n"
-                       "・「開啟檔案」旁邊的 ▾ 是最近開過的影片，點一下直接開。\n"
-                       "・續播：再開同一部影片時，會從上次看到的地方接著播（設定 → 播放 可以關掉）。"
-             ),
-            ("播放控制", f"・{k('pause')} 播放／暫停，{k('back')} / {k('fwd')} 往回 / 往前跳"
-                       f"（跳幾秒在播放卡的下拉選單選），{k('back_big')} / {k('fwd_big')} 跳 10 倍。\n"
-                       f"・{k('frame_back')} / {k('frame_fwd')} 一格一格看畫面。\n"
-                       f"・{k('vol_up')} / {k('vol_down')} 或滑鼠滾輪調音量，點音量數字或按 {k('mute')} 靜音。\n"
-                       f"・⏮ / ⏭（{k('prev')} / {k('next')}）換上一部 / 下一部。\n"
-                       "・右上角的「跳到」可以輸入時間：18.30 = 18 分 30 秒，18.30.125 = 再加 125 毫秒。"),
-            ("播放清單", "・滑鼠移到影片畫面最右邊，播放清單會滑出來；按「固定」就一直顯示。\n"
-                       "・雙擊播放，長按可以選取（再點別部可以多選），拖曳可以排順序。\n"
-                       "・「保留」把整個清單存到收藏；「自動播放」播完接下一部；也可以選循環方式。\n"
-                       "・勾「隨機」：下一部、上一部、播完接下一部都照隨機順序（每部輪過一次才會重複）。\n"
-                       f"・{k('close')}：有下一部就關掉目前這部、改播下一部。\n"
-                       "・設定 → 播放清單 可以選關掉程式時要不要清空。"),
-            ("收藏", "・按 ☆ 把目前這部加進收藏，再按一次移除。\n"
-                   "・「收藏清單」可以分組、拖曳整理；雙擊播放清單會展開，雙擊裡面某一部就從那一部開始播。"),
-            ("剪輯、匯出", f"・按 {k('clip_a')} 設起點、{k('clip_b')} 設終點（也可以在時間軸上拖），"
-                         "再按「匯出片段」。\n"
-                         "・快速：不重新壓縮，幾秒完成；精準：剛好從起點開始；GIF：做成動圖。\n"
-                         "・「匯出整部」可以轉檔或只取聲音（MP3 等）。"
-             ),
-            ("書籤、截圖", f"・按 {k('bookmark')} 加書籤，時間軸上會出現紅色 ▼；「書籤清單」可以跳轉、改備註。\n"
-                         f"・按 {k('shot')} 截圖，格式（PNG / JPG）和存放位置在設定裡選。\n"
-                         f"・「框選」（{k('crop')}）：影片先暫停、畫面變暗，在畫面上拖出要的範圍"
-                         "（框裡是原色）。框可以拖著移動、拉邊角改大小，旁邊可以選比例"
-                         "（16:9、1:1、9:16…）。框好才能播放；之後截圖、匯出片段、匯出整部和 GIF "
-                         "都只輸出框裡的範圍。按 ✕ 或 Esc 取消，換影片也會自動取消。\n"
-                         f"・時間軸可以用 {k('zoom_in')} / {k('zoom_out')} 放大縮小，{k('zoom_all')} 看全部。"),
-            (sub_title, f"・{k('sub_toggle')} 開關字幕，「選擇字幕」可以換語言或載入字幕檔。\n"
-                         f"・字幕跟畫面對不上時，按 {k('sub_earlier')} / {k('sub_later')} 提早 / 延後 0.1 秒。\n"
-                         "・「列表」可以看全部字幕，點一下就跳到那個時間，也能搜尋。"
-             ),
-            ("聲音與畫面", f"・「音軌 ▾」選要聽哪一條聲音（電影、動畫常有好幾種語言），"
-                         f"{k('audio_next')} 換下一條。\n"
-                         f"・聲音跟畫面對不上時，按 － / ＋ 或 {k('audio_earlier')} / "
-                         f"{k('audio_later')} 讓聲音提早 / 延後 0.1 秒；點中間的數字歸零。\n"
-                         "・換影片時聲音延遲會自動歸零。\n"
-                         "・只取聲音（MP3 等）匯出時，用的是目前選的那條音軌。\n"
-                         "・「畫面調整」可以調亮度、對比、飽和度，還有旋轉、翻轉"
-                         f"（{k('rotate')} 右轉 90°）。拉了馬上看得到，換影片時自動恢復；"
-                         "截圖會照調整後的樣子，匯出時可以勾選要不要套用。\n"
-                         f"・「影音資訊」（{k('info')}）看解析度、編碼、檔案大小、音軌，可以整個複製；"
-                         "再按一次就關掉。\n"
-                         "・滑鼠移到時間軸上會出現那個時間的小圖（設定 → 播放 可以關掉）。"),
-            ("全螢幕", f"・按 {k('fullscreen')} 或雙擊畫面進入全螢幕，Esc 離開。\n"
-                     "・滑鼠移到畫面最下面會出現工具列，要顯示哪些按鈕在設定 → 全螢幕工具列 勾選。"),
-            ("有問題時", "・設定 → 環境檢查 可以看缺了哪個配件、會影響什麼功能。"
-             ),
-        ]:
-            self.help_section(f, title, text)
-
-    def help_section(self, parent, title, text):
-        box = ui_frame(parent)
-        box.pack(fill="x", pady=(6, 0))
-        body = ui_label(box, text, font=FONTS["small"], anchor="w", justify="left",
-                        wraplength=560)
-        head = ui_button(box, f"▸  {title}", None, kind="btn_ghost", height=30,
-                         font=FONTS["b"])
-        head.configure(anchor="w", text_color=T["tx"])
-
-        def toggle():
-            if body.winfo_manager():
-                body.pack_forget()
-                head.configure(text=f"▸  {title}")
-            else:
-                body.pack(anchor="w", fill="x", padx=(22, 0), pady=(0, 4))
-                head.configure(text=f"▾  {title}")
-
-        head.configure(command=toggle)
-        head.pack(fill="x")
-
     def build_fs(self, f):
         self.fs_checks = {}
         grid = ui_frame(f)
@@ -2974,7 +3388,7 @@ class SettingsDialog(Dialog):
         s = self.s
         right = self.row(f, "優先語言", "開影片時，自動選排在越上面、\n而且這部影片有的語言")
         self.lang_list = tk.Listbox(right, height=len(LANG_NAMES), width=12, activestyle="none",
-                                    exportselection=False, font=(FONT, 10), bd=0,
+                                    exportselection=False, font=FONTS["tk10"], bd=0,
                                     highlightthickness=1, highlightbackground=T["bd"],
                                     bg=T["card"], fg=T["tx"], selectbackground=T["acs"],
                                     selectforeground=T["tx"], relief="flat")
@@ -3048,6 +3462,9 @@ class SettingsDialog(Dialog):
         s["hotkeys"] = {a: list(k) for a, k in self.hk.items() if k != HOTKEY_DEFAULTS[a]}
         v = self.vals
         s["theme"] = self.theme
+        s["custom_theme"] = dict(self.custom)
+        s["ui_font"] = self.chosen_font()
+        s["ui_size"] = self.size_pill.get()
         s["screenshot_format"] = "jpg" if self.fmt.get() == "JPG" else "png"
         for key, val in v.items():
             s[key] = bool(val.get()) if isinstance(val, ctk.CTkSwitch) else int(val)
@@ -3064,7 +3481,721 @@ class SettingsDialog(Dialog):
         self.destroy()
         self.app.apply_settings(s)
 
+class HelpDialog(Dialog):
+    """使用說明（主畫面右下「？ 說明」或 F1）"""
+
+    def __init__(self, app):
+        super().__init__(app.root, "使用說明", resizable=True, modal=False)
+        self.app = app
+        self.geometry("660x640")
+        self.minsize(480, 320)
+        self.body.pack_configure(padx=0, pady=0)
+        bottom = ui_frame(self.body, on="bg")
+        bottom.pack(side="bottom", fill="x", padx=18, pady=(6, 12))
+        ui_button(bottom, "關閉", self.destroy, on="bg", width=84).pack(side="right")
+        page = ctk.CTkScrollableFrame(self.body, corner_radius=0)
+        styled(page, "scroll", on="bg")
+        page.pack(side="top", fill="both", expand=True, padx=6, pady=(10, 0))
+        card = ui_card(page, on="bg", radius=12)
+        card.pack(fill="x", pady=(0, 10), padx=(6, 8))
+        inner = ui_frame(card)
+        inner.pack(fill="x", padx=16, pady=12)
+        self.build_help(inner)
+
+    def build_help(self, f):
+        k = self.app.kname
+        sub_title = "字幕"
+        ui_label(f, "點標題就能展開 / 收起。按 F1 隨時可以打開這裡。", kind="muted",
+                 font=FONTS["small"], anchor="w").pack(anchor="w", fill="x", pady=(0, 4))
+        for title, text in [
+            ("開啟影片", f"・按「開啟檔案」（{k('open')}）可以一次選好幾部，全部會排進播放清單。\n"
+                       "・「開啟檔案」旁邊的 ▾：開啟資料夾（整個資料夾的影片照檔名順序加進來，"
+                       "不含子資料夾），還有最近開過的影片，點一下直接開。\n"
+                       "・也可以直接把影片或資料夾拖進視窗：沒在播就直接播，正在播就只加進清單。\n"
+                       "・續播：再開同一部影片時，會從上次看到的地方接著播（設定 → 播放 可以關掉）。"
+             ),
+            ("播放控制", f"・{k('pause')} 播放／暫停，{k('back')} / {k('fwd')} 往回 / 往前跳"
+                       f"（跳幾秒在播放列 ⏭ 旁邊的下拉選單選），{k('back_big')} / {k('fwd_big')} 跳 10 倍。\n"
+                       f"・{k('frame_back')} / {k('frame_fwd')} 一格一格看畫面。\n"
+                       f"・{k('vol_up')} / {k('vol_down')} 或滑鼠滾輪調音量，點音量數字或按 {k('mute')} 靜音。\n"
+                       f"・⏮ / ⏭（{k('prev')} / {k('next')}）換上一部 / 下一部。\n"
+                       "・右上角的「跳到」可以輸入時間：18.30 = 18 分 30 秒，18.30.125 = 再加 125 毫秒。"),
+            ("播放清單", "・滑鼠移到影片畫面最右邊，播放清單會滑出來；按「固定」就一直顯示。\n"
+                       "・雙擊播放，長按可以選取（再點別部可以多選），拖曳可以排順序。\n"
+                       "・「保留」把整個清單存到收藏；「自動播放」播完接下一部；也可以選循環方式。\n"
+                       "・勾「隨機」：下一部、上一部、播完接下一部都照隨機順序（每部輪過一次才會重複）。\n"
+                       f"・{k('close')}：有下一部就關掉目前這部、改播下一部。\n"
+                       "・設定 → 播放清單 可以選關掉程式時要不要清空。"),
+            ("外觀", "・設定 → 外觀 可以換主題色、自己調五個顏色做「自訂主題」，"
+                   "也可以匯出主題檔給朋友、匯入朋友的主題。\n"
+                   "・字型和字大小（小 / 中 / 大）也在 設定 → 外觀；時間數字固定用等寬字。"),
+            ("收藏", "・按 ☆ 把目前這部加進收藏，再按一次移除。\n"
+                   "・「收藏清單」可以分組、拖曳整理；雙擊播放清單會展開，雙擊裡面某一部就從那一部開始播。"),
+            ("剪輯、匯出", f"・按 {k('clip_a')} 設起點、{k('clip_b')} 設終點（也可以在時間軸上拖），"
+                         "再按「匯出」。\n"
+                         "・匯出視窗最上面選範圍：「片段」或「整部」（有設起點、終點會先選片段）。\n"
+                         "・快速：不重新壓縮，幾秒完成；精準：剛好從起點開始；GIF：做成動圖（只有片段）。\n"
+                         "・整部可以轉檔或只取聲音（MP3 等）。"
+             ),
+            ("擴展畫布（AI 補畫面）", "・先在 設定 → 功能與卡片 打開「擴展畫布」（預設關著）。\n"
+                                "・在影片外圍加灰色區域，交給 AI 補上被裁掉的畫面；原畫面不縮放、不裁切、不調色，"
+                                "聲音原封不動，幀數和長度跟原片一樣。\n"
+                                "・上下左右各自填像素，或在小預覽上拉邊、拉出灰色區域；按住畫面中間可以移動位置。\n"
+                                "・選比例（16:9、9:16…）時，拉一邊，另一個方向會自動補到那個比例。\n"
+                                "・可以「所有影片共用」，也可以只給這支影片自己的數值。\n"
+                                "・打開「預覽」就能邊播邊看；可以另外輸出黑白遮罩，或補到 32 等倍數（只加在灰色區域）。\n"
+                                "・「選資料夾」可以一次處理整個資料夾，存成 原檔名_pad.mp4。"),
+            ("書籤、截圖", f"・按 {k('bookmark')} 加書籤，時間軸上會出現紅色 ▼；「書籤清單」可以跳轉、改備註。\n"
+                         f"・按 {k('shot')} 截圖，格式（PNG / JPG）和存放位置在設定裡選。\n"
+                         f"・「框選」（{k('crop')}）：影片先暫停、畫面變暗，在畫面上拖出要的範圍"
+                         "（框裡是原色）。框可以拖著移動、拉邊角改大小，旁邊可以選比例"
+                         "（16:9、1:1、9:16…）。框好才能播放；之後截圖、匯出（片段、整部、GIF）"
+                         "都只輸出框裡的範圍。按 ✕ 或 Esc 取消，換影片也會自動取消。\n"
+                         f"・時間軸可以用 {k('zoom_in')} / {k('zoom_out')} 放大縮小，{k('zoom_all')} 看全部。"),
+            (sub_title, f"・{k('sub_toggle')} 開關字幕，「選擇字幕」可以換語言或載入字幕檔。\n"
+                         f"・字幕跟畫面對不上時，按 {k('sub_earlier')} / {k('sub_later')} 提早 / 延後 0.1 秒。\n"
+                         "・「列表」可以看全部字幕，點一下就跳到那個時間，也能搜尋。"
+             ),
+            ("聲音與畫面", f"・「音軌 ▾」選要聽哪一條聲音（電影、動畫常有好幾種語言），"
+                         f"{k('audio_next')} 換下一條。\n"
+                         f"・聲音跟畫面對不上時，按 － / ＋ 或 {k('audio_earlier')} / "
+                         f"{k('audio_later')} 讓聲音提早 / 延後 0.1 秒；點中間的數字歸零。\n"
+                         "・換影片時聲音延遲會自動歸零。\n"
+                         "・只取聲音（MP3 等）匯出時，用的是目前選的那條音軌。\n"
+                         "・「畫面調整」可以調亮度、對比、飽和度，還有旋轉、翻轉"
+                         f"（{k('rotate')} 右轉 90°）。拉了馬上看得到，換影片時自動恢復；"
+                         "截圖會照調整後的樣子，匯出時可以勾選要不要套用。\n"
+                         f"・「影音資訊」（{k('info')}）看解析度、編碼、檔案大小、音軌，可以整個複製；"
+                         "再按一次就關掉。\n"
+                         "・滑鼠移到時間軸上會出現那個時間的小圖（設定 → 播放 可以關掉）。"),
+            ("全螢幕", f"・按 {k('fullscreen')} 或雙擊畫面進入全螢幕，Esc 離開。\n"
+                     "・滑鼠移到畫面最下面會出現工具列，要顯示哪些按鈕在 設定 → 功能與卡片 勾選。"),
+            ("有問題時", "・設定 → 環境檢查 可以看缺了哪個配件、會影響什麼功能。"
+             ),
+        ]:
+            self.help_section(f, title, text)
+
+    def help_section(self, parent, title, text):
+        box = ui_frame(parent)
+        box.pack(fill="x", pady=(6, 0))
+        body = ui_label(box, text, font=FONTS["small"], anchor="w", justify="left",
+                        wraplength=560)
+        head = ui_button(box, f"▸  {title}", None, kind="btn_ghost", height=30,
+                         font=FONTS["b"])
+        head.configure(anchor="w", text_color=T["tx"])
+
+        def close():
+            body.pack_forget()
+            head.configure(text=f"▸  {title}")
+
+        def toggle():
+            if body.winfo_manager():
+                close()
+                self.help_open = None
+                return
+            other = getattr(self, "help_open", None)
+            if other is not None:      # 一次只展開一個：先收起前一個
+                other()
+            body.pack(anchor="w", fill="x", padx=(22, 0), pady=(0, 4))
+            head.configure(text=f"▾  {title}")
+            self.help_open = close
+
+        head.configure(command=toggle)
+        head.pack(fill="x")
+
+
 # ---------- 畫面調整、影音資訊、時間軸預覽 ----------
+class CanvasEditor(tk.Canvas):
+    """擴展畫布的小預覽：灰色畫布上放原畫面的截圖。
+    拉外框的邊 = 加 / 減灰色區域；按住畫面中間拖 = 在畫布裡移動原畫面"""
+    EDGE = 9      # 邊的感應範圍（像素）
+    SNAP = 10     # 移動時靠近邊緣、正中間多近就吸過去（像素）
+
+    def __init__(self, parent, dlg, width, height):
+        k = dlg.app.S
+        super().__init__(parent, width=int(width * k), height=int(height * k),
+                         highlightthickness=0, bd=0, bg=T["card"])
+        self.dlg, self.k = dlg, k
+        self.src = None            # 截圖（PIL）
+        self.photo = None
+        self._photo_key = None
+        self.drag = None
+        self.geo = None            # (比例尺, 原畫面左上角 x, y)
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Motion>", self.on_motion)
+        self.bind("<ButtonPress-1>", self.on_press)
+        self.bind("<B1-Motion>", self.on_drag)
+        self.bind("<ButtonRelease-1>", self.on_release)
+
+    def boxes(self):
+        """(外框, 原畫面) 在小預覽上的位置"""
+        size = self.dlg.size()
+        if not size or self.geo is None:
+            return None
+        w, h = size
+        s = self.dlg.sides()
+        sc, ix, iy = self.geo
+        outer = (ix - s["left"] * sc, iy - s["top"] * sc,
+                 ix + (w + s["right"]) * sc, iy + (h + s["bottom"]) * sc)
+        return outer, (ix, iy, ix + w * sc, iy + h * sc)
+
+    def draw(self):
+        self.delete("all")
+        size = self.dlg.size()
+        cw, ch = self.winfo_width(), self.winfo_height()
+        if not size:
+            self.geo = None
+            self.create_text(cw / 2, ch / 2, text="開一支影片，就能在這裡拉出灰色區域",
+                             fill=T["mu"], font=FONTS["ui"])
+            return
+        w, h = size
+        s = self.dlg.sides()
+        W, H = w + s["left"] + s["right"], h + s["top"] + s["bottom"]
+        if self.drag:      # 拖的時候比例尺、原畫面位置固定，滑鼠才會一直對著那條邊
+            sc, ix, iy = self.drag["sc"], self.drag["ix"], self.drag["iy"]
+        else:
+            m = 16 * self.k
+            sc = max(0.0001, min((cw - 2 * m) / W, (ch - 2 * m) / H))
+            ix = (cw - W * sc) / 2 + s["left"] * sc
+            iy = (ch - H * sc) / 2 + s["top"] * sc
+        self.geo = (sc, ix, iy)
+        outer, img = self.boxes()
+        g = self.dlg.app.settings["canvas"]["gray"]
+        self.create_rectangle(*outer, fill=f"#{g:02x}{g:02x}{g:02x}", outline=T["bd"])
+        iw, ih = max(1, round(img[2] - img[0])), max(1, round(img[3] - img[1]))
+        if self.src is not None:
+            if self._photo_key != (iw, ih, id(self.src)):
+                from PIL import Image, ImageTk
+                self.photo = ImageTk.PhotoImage(self.src.resize((iw, ih), Image.BILINEAR),
+                                                master=self)
+                self._photo_key = (iw, ih, id(self.src))
+            self.create_image(img[0], img[1], image=self.photo, anchor="nw")
+        else:
+            self.create_rectangle(*img, fill="#3a3a3a", outline="")
+            self.create_text((img[0] + img[2]) / 2, (img[1] + img[3]) / 2, text="原畫面",
+                             fill="#dddddd", font=FONTS["small"])
+        self.create_rectangle(*img, outline=T["ac"], width=max(1, round(2 * self.k)))
+        # 四邊中間的小把手（拉這裡）
+        x0, y0, x1, y1 = outer
+        L, t = 18 * self.k, 3 * self.k
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        for bx in ((mx - L, y0 - t, mx + L, y0 + t), (mx - L, y1 - t, mx + L, y1 + t),
+                   (x0 - t, my - L, x0 + t, my + L), (x1 - t, my - L, x1 + t, my + L)):
+            self.create_rectangle(*bx, fill=T["pt"], outline="")
+
+    def hit(self, x, y):
+        bx = self.boxes()
+        if not bx:
+            return None
+        (x0, y0, x1, y1), (ix0, iy0, ix1, iy1) = bx
+        e = self.EDGE * self.k
+        if x0 - e <= x <= x1 + e and y0 - e <= y <= y1 + e:
+            near = [(abs(y - y0), "top"), (abs(y - y1), "bottom"),
+                    (abs(x - x0), "left"), (abs(x - x1), "right")]
+            d, side = min(near)
+            if d <= e:
+                return side
+        if ix0 <= x <= ix1 and iy0 <= y <= iy1:
+            return "move"
+        return None
+
+    def on_motion(self, e):
+        k = self.hit(e.x, e.y)
+        cur = {"top": "sb_v_double_arrow", "bottom": "sb_v_double_arrow",
+               "left": "sb_h_double_arrow", "right": "sb_h_double_arrow",
+               "move": "fleur"}.get(k, "")
+        if self.cget("cursor") != cur:
+            self.configure(cursor=cur)
+
+    def on_press(self, e):
+        kind = self.hit(e.x, e.y)
+        if not kind or self.geo is None:
+            return
+        sc, ix, iy = self.geo
+        self.drag = dict(kind=kind, x=e.x, y=e.y, start=self.dlg.sides(), sc=sc, ix=ix, iy=iy,
+                         ix0=ix, iy0=iy)
+
+    def on_drag(self, e):
+        d = self.drag
+        if not d:
+            return
+        sc = d["sc"]
+        s = self.dlg.drag_sides(d["kind"], (e.x - d["x"]) / sc, (e.y - d["y"]) / sc, d["start"],
+                                self.SNAP * self.k / sc)
+        if d["kind"] == "move":    # 外框不動，原畫面跟著滑鼠走
+            d["ix"] = d["ix0"] + (s["left"] - d["start"]["left"]) * sc
+            d["iy"] = d["iy0"] + (s["top"] - d["start"]["top"]) * sc
+        self.dlg.set_sides(s, live=True)
+
+    def on_release(self, e):
+        if self.drag:
+            self.drag = None
+            self.dlg.set_sides(self.dlg.sides())
+            self.draw()
+
+
+class CanvasDialog(Dialog):
+    """擴展畫布：在影片外圍加灰色區域（原畫面不縮放、不裁切、不調色），給 AI 補畫面用。
+    數值可以打字，也可以在小預覽上拉邊、移動；改了馬上記住、預覽馬上更新。
+    可以匯出目前這支，也可以選資料夾批量處理"""
+    OWN, SHARED = "這支影片自己的", "所有影片共用"
+
+    def __init__(self, app):
+        super().__init__(app.root, "擴展畫布", modal=False)
+        self.app = app
+        self.busy = False
+        self.files = []
+        self._snap_for = None
+        c = app.settings["canvas"]
+        W = 460
+        cols = ui_frame(self.body, on="bg")
+        cols.pack(fill="both", expand=True)
+        left = ui_frame(cols, on="bg")
+        left.pack(side="left", fill="y")
+        right = ui_frame(cols, on="bg")
+        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+
+        box = self.section("四邊各加多少像素", parent=left)
+        r = ui_frame(box)
+        r.pack(fill="x", pady=(0, 8))
+        self.scope = Pill(r, [self.SHARED, self.OWN], command=self.on_scope)
+        self.scope.pack(side="left")
+        self.scope_note = ui_label(r, "", kind="muted", font=FONTS["small"])
+        self.scope_note.pack(side="left", padx=(10, 0))
+        r = ui_frame(box)
+        r.pack(fill="x", pady=(0, 8))
+        ui_label(r, "比例", width=40, anchor="w").pack(side="left")
+        self.ratio = Pill(r, [n for n, _ in CANVAS_RATIOS], c["ratio"], command=self.on_ratio)
+        self.ratio.pack(side="left")
+        grid = ui_frame(box)
+        grid.pack(fill="x")
+        self.entries = {}
+        for i, (k, name) in enumerate(CANVAS_SIDES):
+            cell = ui_frame(grid)
+            cell.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 24), pady=3)
+            ui_label(cell, name, width=26, anchor="w").pack(side="left")
+            e = styled(ctk.CTkEntry(cell, width=84, height=32, corner_radius=10,
+                                    font=FONTS["mono"]), "entry")
+            e.pack(side="left")
+            e.bind("<KeyRelease>", lambda ev, k=k: self.on_edit(k))
+            e.bind("<FocusOut>", lambda ev, k=k: self.on_edit(k, final=True))
+            e.bind("<Return>", lambda ev, k=k: self.on_edit(k, final=True))
+            ui_label(cell, "像素", kind="muted").pack(side="left", padx=(6, 0))
+            self.entries[k] = e
+        r = ui_frame(box)
+        r.pack(fill="x", pady=(8, 0))
+        ui_button(r, "全部歸零", self.zero, width=80).pack(side="left")
+        self.preview_sw = ui_switch(r, "在播放畫面預覽", command=self.on_preview,
+                                    value=app.canvas_preview)
+        self.preview_sw.pack(side="left", padx=(16, 0))
+        self.summary = ui_label(box, "", anchor="w", justify="left", wraplength=W)
+        self.summary.pack(fill="x", pady=(8, 0))
+
+        box = self.section("灰色和輸出（所有影片共用）", parent=left)
+        r = ui_frame(box)
+        r.pack(fill="x", pady=2)
+        ui_label(r, "灰色值", width=70, anchor="w").pack(side="left")
+        self.gray = styled(ctk.CTkEntry(r, width=64, height=32, corner_radius=10,
+                                        font=FONTS["mono"]), "entry")
+        self.gray.insert(0, str(c["gray"]))
+        self.gray.pack(side="left")
+        self.gray.bind("<KeyRelease>", lambda ev: self.on_global())
+        self.gray.bind("<FocusOut>", lambda ev: self.on_global(final=True))
+        self.swatch = tk.Frame(r, width=26, height=22, bd=1, relief="solid")
+        self.swatch.pack(side="left", padx=8)
+        ui_label(r, "0 黑 ～ 255 白，預設 128（中性灰）", kind="muted",
+                 font=FONTS["small"]).pack(side="left")
+        r = ui_frame(box)
+        r.pack(fill="x", pady=(6, 2))
+        ui_label(r, "補到倍數", width=70, anchor="w").pack(side="left")
+        self.align = ui_option(r, [n for _, n in CANVAS_ALIGNS], dict(CANVAS_ALIGNS)[c["align"]],
+                               lambda v: self.on_global(), 150)
+        self.align.pack(side="left")
+        ui_label(r, "AI 要求寬高是某個數的倍數時用", kind="muted",
+                 font=FONTS["small"]).pack(side="left", padx=(8, 0))
+        self.mask = ui_check(box, "另外輸出遮罩影片（白色 = 要補的地方，黑色 = 原畫面）",
+                             value=c["mask"], command=self.on_global)
+        self.mask.pack(anchor="w", pady=(8, 0))
+        ui_label(box, "存成「原檔名_pad.mp4」（遮罩：「原檔名_mask.mp4」），存到最下面的存檔位置。"
+                      "原畫面不縮放、不裁切、不調色；聲音原封不動，幀數和長度跟原片一樣。",
+                 kind="muted", font=FONTS["small"], anchor="w", justify="left",
+                 wraplength=W).pack(fill="x", pady=(6, 0))
+
+        box = self.section("批量處理整個資料夾", parent=left)
+        r = ui_frame(box)
+        r.pack(fill="x")
+        ui_button(r, "選資料夾…", self.pick_folder, width=90).pack(side="left")
+        self.folder_label = ui_label(r, "還沒選（不含子資料夾）", kind="muted", anchor="w")
+        self.folder_label.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        self.list_box = ctk.CTkScrollableFrame(box, height=130, corner_radius=0)
+        styled(self.list_box, "scroll")
+        self.batch_row = ui_frame(box)
+        ui_button(self.batch_row, "這次存到…", lambda: self.run_batch(pick=True),
+                  width=90).pack(side="right")
+        self.batch_btn = ui_button(self.batch_row, "開始批量處理", self.run_batch, "btn_primary",
+                                   width=130)
+        self.batch_btn.pack(side="right", padx=(0, 8))
+        self.batch_note = ui_label(box, "每支影片用「所有影片共用」的數值（選了比例會照每支的大小各自補）；"
+                                        "要個別調整就按「播放」打開那支，選「這支影片自己的」。",
+                                   kind="muted", font=FONTS["small"], anchor="w",
+                                   justify="left", wraplength=W)
+
+        # 右邊：小預覽（拉邊、移動）
+        box = self.section("拉邊加灰色、按住畫面移動", parent=right)
+        self.editor = CanvasEditor(box, self, 420, 430)
+        self.editor.pack(fill="both", expand=True)
+        r = ui_frame(box)
+        r.pack(fill="x", pady=(8, 0))
+        for text, where in (("靠上", "top"), ("靠下", "bottom"), ("靠左", "left"),
+                            ("靠右", "right"), ("置中", "center")):
+            ui_button(r, text, lambda w=where: self.place(w), width=46).pack(side="left",
+                                                                            padx=(0, 4))
+        ui_button(r, "換成目前畫面", lambda: self.load_snapshot(force=True), width=96).pack(
+            side="right")
+
+        # 最下面一排：存檔位置（輸入框裡面有「選擇…」）、匯出這支、這次存到…、關閉
+        row = ui_frame(self.body, on="bg")
+        row.pack(fill="x", pady=(4, 0))
+        ui_label(row, "存檔位置", on="bg").pack(side="left", padx=(0, 8))
+        for text, cmd, kind in (("關閉", self.destroy, "btn"),
+                                ("這次存到…", lambda: self.export_one(pick=True), "btn"),
+                                ("匯出這支", self.export_one, "btn_primary")):
+            ui_button(row, text, cmd, kind=kind, on="bg", width=84).pack(side="right",
+                                                                          padx=(8, 0))
+        field = ctk.CTkFrame(row, corner_radius=10, border_width=2, height=36,
+                             fg_color=T["card"], border_color=T["bd"], bg_color=T["bg"])
+        field.pack(side="left", fill="x", expand=True)
+        self.dir_entry = styled(ctk.CTkEntry(field, height=30, border_width=0, corner_radius=8,
+                                             font=FONTS["ui"],
+                                             placeholder_text="空白 = 存在原影片旁邊"), "entry")
+        self.dir_entry.pack(side="left", fill="x", expand=True, padx=(4, 4), pady=3)
+        ui_button(field, "選擇…", self.pick_out_dir, width=56, height=28).pack(
+            side="right", padx=(0, 4), pady=3)
+        if c.get("out_dir"):
+            self.dir_entry.insert(0, c["out_dir"])
+        self.dir_entry.bind("<KeyRelease>", lambda ev: self.on_out_dir())
+        self.dir_entry.bind("<FocusOut>", lambda ev: self.on_out_dir())
+        app.add_hotkey_tag(self)
+        self.load()
+
+    def _show(self):
+        super()._show()
+        # 放在主視窗右上角，不要擋住畫面中間
+        p = self.app.root
+        x = p.winfo_rootx() + p.winfo_width() - self.winfo_width() - int(40 * self.app.S)
+        y = p.winfo_rooty() + int(30 * self.app.S)
+        self.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+    def destroy(self):
+        if self.app.canvas_dlg is self:
+            self.app.canvas_dlg = None
+        super().destroy()
+
+    # ----- 數值 -----
+    def has_file(self):
+        app = self.app
+        return bool(app.path)
+
+    def size(self):
+        return self.app.get_media()["size"] if self.has_file() else None
+
+    def ratio_value(self):
+        return dict(CANVAS_RATIOS)[self.app.settings["canvas"]["ratio"]]
+
+    def target(self):
+        """現在改的是哪一組數值：這支影片自己的，或所有影片共用的"""
+        app = self.app
+        if self.scope.get() == self.OWN and self.has_file():
+            return app.settings["canvas_files"].setdefault(app.canvas_key(),
+                                                           canvas_sides(app.settings["canvas"]))
+        return app.settings["canvas"]
+
+    def sides(self):
+        return canvas_sides(self.target())
+
+    def load(self):
+        """照目前開的影片重新填數值（換影片時也會叫這裡）"""
+        app = self.app
+        own = app.canvas_own() if self.has_file() else None
+        self.scope.set(self.OWN if own else self.SHARED)
+        self.ratio.set(app.settings["canvas"]["ratio"])
+        self.scope_note.configure(text="" if self.has_file() else "（還沒開影片）")
+        self.show_sides(self.sides())
+        self.update_swatch()
+        self.update_summary()
+        if bool(self.preview_sw.get()) != app.canvas_preview:
+            (self.preview_sw.select if app.canvas_preview else self.preview_sw.deselect)()
+        self.load_snapshot()
+        self.editor.draw()
+
+    def show_sides(self, sides, skip=None):
+        self.busy = True
+        for k, e in self.entries.items():
+            if k != skip and e.get() != str(sides[k]):
+                e.delete(0, "end")
+                e.insert(0, str(sides[k]))
+        self.busy = False
+
+    def set_sides(self, sides, live=False, skip=None):
+        """改數值。live=True：拖曳中（先不存檔、不更新播放畫面，放開再做）"""
+        tgt = self.target()
+        for k, _ in CANVAS_SIDES:
+            tgt[k] = sides[k]
+        self.show_sides(sides, skip)
+        self.update_summary()
+        self.editor.draw()
+        if not live:
+            self.app.canvas_changed()
+
+    def fit_ratio(self, sides, reset=None):
+        size, ratio = self.size(), self.ratio_value()
+        if size and ratio:
+            return canvas_ratio(size[0], size[1], sides, ratio, reset)
+        return canvas_sides(sides)
+
+    def drag_sides(self, kind, dx, dy, start, snap):
+        """拖曳後的新數值（dx、dy 是原影片的像素）"""
+        def even(v):
+            return max(0, int(round(v / 2)) * 2)
+        s = dict(start)
+        if kind == "move":
+            for a, b, dv in (("left", "right", dx), ("top", "bottom", dy)):
+                tot = start[a] + start[b]
+                v = min(tot, max(0, start[a] + dv))
+                for target in (0, tot / 2, tot):    # 靠近邊緣、正中間就吸過去
+                    if abs(v - target) <= snap:
+                        v = target
+                        break
+                v = min(tot, even(v))
+                s[a], s[b] = v, tot - v
+            return s
+        dv = {"top": -dy, "bottom": dy, "left": -dx, "right": dx}[kind]
+        s[kind] = even(start[kind] + dv)
+        return self.fit_ratio(s, "h" if kind in ("top", "bottom") else "v")
+
+    def on_edit(self, key, final=False):
+        if self.busy:
+            return
+        raw = self.entries[key].get().strip()
+        v = _int_in(raw or 0, 0, CANVAS_MAX, None)
+        s = self.sides()
+        if v is not None:
+            s[key] = v
+        s = self.fit_ratio(s, "h" if key in ("top", "bottom") else "v")
+        self.set_sides(s, skip=None if final else key)
+
+    def zero(self):
+        self.set_sides(self.fit_ratio({k: 0 for k, _ in CANVAS_SIDES}))
+
+    def place(self, where):
+        """快速對齊：灰色全部放到另一邊，或置中"""
+        s = self.sides()
+        th, tv = s["left"] + s["right"], s["top"] + s["bottom"]
+        if where == "top":
+            s["top"], s["bottom"] = 0, tv
+        elif where == "bottom":
+            s["top"], s["bottom"] = tv, 0
+        elif where == "left":
+            s["left"], s["right"] = 0, th
+        elif where == "right":
+            s["left"], s["right"] = th, 0
+        else:
+            s["left"] = th // 2 // 2 * 2
+            s["right"] = th - s["left"]
+            s["top"] = tv // 2 // 2 * 2
+            s["bottom"] = tv - s["top"]
+        self.set_sides(s)
+
+    def on_ratio(self, v):
+        self.app.settings["canvas"]["ratio"] = v
+        self.set_sides(self.fit_ratio(self.sides()))
+
+    def on_scope(self, v):
+        app = self.app
+        if v == self.OWN and not self.has_file():
+            self.scope.set(self.SHARED)
+            self.scope_note.configure(text="要先開一支影片")
+            return
+        if v == self.OWN:
+            app.settings["canvas_files"].setdefault(app.canvas_key(),
+                                                    canvas_sides(app.settings["canvas"]))
+        else:
+            app.settings["canvas_files"].pop(app.canvas_key(), None)
+        app.canvas_changed()
+        self.load()
+        self.refresh_list()
+
+    def on_global(self, final=False):
+        if self.busy:
+            return
+        c = self.app.settings["canvas"]
+        g = _int_in(self.gray.get().strip(), 0, 255, None)
+        if g is not None:
+            c["gray"] = g
+        if final and self.gray.get() != str(c["gray"]):
+            self.gray.delete(0, "end")
+            self.gray.insert(0, str(c["gray"]))
+        names = {n: a for a, n in CANVAS_ALIGNS}
+        c["align"] = names.get(self.align.get(), 0)
+        c["mask"] = bool(self.mask.get())
+        self.update_swatch()
+        self.app.canvas_changed()
+        self.update_summary()
+        self.editor.draw()
+
+    def update_swatch(self):
+        g = self.app.settings["canvas"]["gray"]
+        self.swatch.configure(bg=f"#{g:02x}{g:02x}{g:02x}")
+
+    def update_summary(self):
+        size = self.size()
+        if not size:
+            self.summary.configure(text="開一支影片就能看到擴展後的大小。")
+            return
+        w, h = size
+        plan = self.app.canvas_plan_for(size)
+        if (plan["w"], plan["h"]) == (w, h):
+            self.summary.configure(text=f"原本 {w}×{h}，還沒加任何灰色區域。")
+            return
+        lines = [f"原本 {w}×{h} → 擴展後 {plan['w']}×{plan['h']}",
+                 "實際加：" + "、".join(f"{n} {plan[k]}" for k, n in CANVAS_SIDES)]
+        self.summary.configure(text="\n".join(lines + plan["notes"]))
+
+    def on_preview(self):
+        self.app.set_canvas_preview(bool(self.preview_sw.get()))
+
+    def load_snapshot(self, force=False):
+        """小預覽用的截圖：用 FFmpeg 從原檔截目前這一格（不含畫面調整、灰邊）"""
+        app = self.app
+        if not self.has_file():
+            self.editor.src = None
+            self._snap_for = None
+            return
+        if (self._snap_for == app.path or not app.loaded) and not force:
+            return
+        self._snap_for = path = app.path
+        ff = find_ffmpeg()
+        if not ff:
+            return
+        pos = app.cur_pos() or 0
+        out = os.path.join(CACHE_DIR, "canvas_snap.png")
+
+        def work():
+            img = None
+            for at in (pos, 0):
+                try:
+                    os.makedirs(CACHE_DIR, exist_ok=True)
+                    subprocess.run([ff, "-y", "-loglevel", "error", "-ss", f"{at:.3f}", "-i", path,
+                                    "-frames:v", "1", "-vf", "scale=480:-2", out],
+                                   capture_output=True, timeout=30, creationflags=NO_WINDOW)
+                    from PIL import Image
+                    with Image.open(out) as im:
+                        img = im.convert("RGB")
+                    break
+                except Exception:
+                    continue
+
+            def done():
+                if self.winfo_exists() and self._snap_for == path:
+                    self.editor.src = img
+                    self.editor.draw()
+            app.q.put(("call", done))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ----- 匯出 -----
+    def ask_dir(self, title):
+        """用檔案總管選資料夾（沒選回傳 None）"""
+        cur = self.dir_entry.get().strip().strip('"')
+        start = cur if cur and os.path.isdir(cur) else (
+            os.path.dirname(self.app.path) if self.has_file() else None)
+        folder = filedialog.askdirectory(title=title, parent=self, initialdir=start)
+        return os.path.normpath(folder) if folder else None
+
+    def pick_out_dir(self):
+        """「選擇…」：選好的資料夾填進存檔位置（以後都存那裡）"""
+        folder = self.ask_dir("選擇存檔位置（以後都存到這裡）")
+        if folder:
+            self.dir_entry.delete(0, "end")
+            self.dir_entry.insert(0, folder)
+            self.on_out_dir()
+
+    def on_out_dir(self):
+        c = self.app.settings["canvas"]
+        v = self.dir_entry.get().strip()
+        if c.get("out_dir", "") != v:
+            c["out_dir"] = v
+            self.app.save_settings()
+
+    def export_one(self, pick=False):
+        """匯出這支；pick=True：「這次存到…」先選資料夾（只有這一次，存檔位置不變）"""
+        if not self.has_file():
+            messagebox.showinfo("擴展畫布", "先開一支電腦裡的影片，或用批量處理。", parent=self)
+            return
+        self.on_out_dir()
+        folder = None
+        if pick:
+            folder = self.ask_dir("這次存到哪個資料夾")
+            if not folder:
+                return
+        self.app.canvas_export([self.app.path], folder, parent=self)
+
+    def pick_folder(self):
+        app = self.app
+        start = app.settings.get("last_open_dir") or None
+        folder = filedialog.askdirectory(title="選擇要批量處理的資料夾", parent=self,
+                                         initialdir=start if start and os.path.isdir(start)
+                                         else None, mustexist=True)
+        if not folder:
+            return
+        self.files = canvas_folder_files(folder)
+        self.folder_label.configure(text=f"{folder}（{len(self.files)} 支影片）")
+        self.refresh_list()
+
+    def refresh_list(self):
+        for c in self.list_box.winfo_children():
+            c.destroy()
+        if not self.files:
+            for w in (self.list_box, self.batch_row, self.batch_note):
+                w.pack_forget()
+            return
+        app = self.app
+        self.list_box.pack(fill="x", pady=(8, 0))
+        self.batch_note.pack(fill="x", pady=(6, 0))
+        self.batch_row.pack(fill="x", pady=(8, 0))
+        self.batch_btn.configure(text=f"開始批量處理（{len(self.files)} 支）")
+        for f in self.files:
+            r = ui_frame(self.list_box)
+            r.pack(fill="x", pady=2)
+            own = app.settings["canvas_files"].get(app.canvas_key(f))
+            ui_button(r, "播放", lambda f=f: app.open_file(f), width=50).pack(side="right")
+            if own:
+                ui_button(r, "改回共用", lambda f=f: self.clear_own(f), width=72).pack(
+                    side="right", padx=(0, 6))
+            txt = "自己的：" + " ".join(f"{n}{own[k]}" for k, n in CANVAS_SIDES) if own \
+                else "共用"
+            ui_label(r, txt, kind="accent" if own else "muted", font=FONTS["small"]).pack(
+                side="right", padx=(0, 8))
+            ui_label(r, os.path.basename(f), anchor="w").pack(side="left", fill="x", expand=True)
+
+    def clear_own(self, f):
+        app = self.app
+        app.settings["canvas_files"].pop(app.canvas_key(f), None)
+        app.canvas_changed()
+        self.load()
+        self.refresh_list()
+
+    def run_batch(self, pick=False):
+        if not self.files:
+            return
+        self.on_out_dir()
+        folder = None
+        if pick:
+            folder = self.ask_dir("這次批量處理存到哪個資料夾")
+            if not folder:
+                return
+        self.app.canvas_export(list(self.files), folder, parent=self)
+
+
 class ViewDialog(Dialog):
     """畫面調整：拉了馬上看得到（不用按確定），可以一邊播放一邊調"""
 
@@ -3312,7 +4443,7 @@ class CropBar:
         self.win.configure(bg=T["bd"])
         self.card = tk.Frame(self.win, bg=T["card"], bd=0)
         self.card.pack(fill="both", expand=True, padx=1, pady=1)
-        font = (FONT, 9)
+        font = FONTS["tk9"]
         self.btns = {}
         for name, ratio in CROP_RATIOS:
             b = self.chip(name, lambda r=ratio, n=name: app.crop_set_ratio(r, n), font)
@@ -3382,6 +4513,83 @@ class CropBar:
 
 
 # ---------- 全螢幕工具列 ----------
+class CenterRow:
+    """一排分成左、中、右三區：中間那區的 anchor（播放鍵）對準整排的正中間。
+    太窄時中間那區往旁邊讓，不會蓋到左右；還是擠不下，就把中間那區換到第二行置中"""
+    GAP = 12
+
+    def __init__(self, parent, paint=styled, kind="tkcard", spread=False):
+        """spread=True：左右兩區不貼邊，放在「邊界到中間那組」的正中間"""
+        self.spread = spread
+
+        def mk(p):
+            return paint(tk.Frame(p, bd=0, highlightthickness=0), kind)
+        self.frame = mk(parent)
+        self.frame.pack_propagate(False)
+        self.frame.configure(height=1)
+        self.left, self.center, self.right = mk(self.frame), mk(self.frame), mk(self.frame)
+        self._anchor = None
+        self.two_rows = False
+        self._last = None
+        for w in (self.frame, self.left, self.center, self.right):
+            w.bind("<Configure>", lambda e: self.arrange(), add="+")
+
+    @property
+    def anchor(self):
+        return self._anchor
+
+    @anchor.setter
+    def anchor(self, widget):
+        """要對準正中間的元件；它的位置、大小一變（例如字型量好了、換主題）就重新對準"""
+        self._anchor = widget
+        # 用 tk 本身的 bind：CTk 按鈕的 bind 只綁在裡面的畫布上，按鈕整個移動時收不到
+        tk.Misc.bind(widget, "<Configure>", lambda e: self.arrange(), "+")
+
+    def arrange(self):
+        f = self.frame
+        try:
+            W = f.winfo_width()
+        except tk.TclError:
+            return
+        gap = self.GAP
+        parts = [(w.winfo_reqwidth(), w.winfo_reqheight()) if w.winfo_children() else (0, 0)
+                 for w in (self.left, self.center, self.right)]
+        (lw, lh), (cw, ch), (rw, rh) = parts
+        row_h = max(lh, ch, rh, 1)
+        if W <= 1:   # 還沒排好寬度：先把高度設好（外面量視窗大小時才正確）
+            if int(f.cget("height")) < row_h:
+                f.configure(height=row_h)
+            return
+        off = cw / 2
+        a = self.anchor
+        if a is not None and a.winfo_manager():
+            off = a.winfo_x() + a.winfo_width() / 2 if a.winfo_width() > 1 else \
+                a.winfo_x() + a.winfo_reqwidth() / 2
+        key = (W, parts, round(off))
+        if key == self._last:
+            return
+        self._last = key
+        lo = lw + gap if lw else 0
+        hi = W - (rw + gap if rw else 0) - cw
+        self.two_rows = lo > hi
+        lx, rx = 0, W - rw
+        if not self.two_rows:
+            x = min(max(W / 2 - off, lo), hi)
+            if self.spread:   # 左邊放在 0 ~ 中間那組 的正中間，右邊同理
+                lx = max(0, min((x - lw) / 2, x - gap - lw))
+                rx = min(W - rw, max(x + cw + (W - x - cw - rw) / 2, x + cw + gap))
+            # relx、anchor 要寫清楚：從兩行變回一行時，place 會留著上次的設定
+            self.center.place(relx=0, x=int(x), y=0, anchor="nw", height=row_h)
+            h = row_h
+        else:   # 太窄：播放鍵那組換到第二行，放正中間
+            self.center.place(relx=0.5, x=0, y=row_h + 6, anchor="n", height=ch)
+            h = row_h + 6 + ch
+        self.left.place(relx=0, x=int(lx), y=0, anchor="nw", height=row_h)
+        self.right.place(relx=0, x=int(rx), y=0, anchor="nw", height=row_h)
+        if int(f.cget("height")) != h:
+            f.configure(height=h)
+
+
 class FullscreenBar:
     """全螢幕時，滑鼠移到畫面最下面才出現的工具列。
     影片畫面是 mpv 自己畫的，會蓋住一般元件，所以工具列做成浮在上面的小視窗"""
@@ -3412,26 +4620,39 @@ class FullscreenBar:
             self.bar.bind("<B1-Motion>", self.on_drag)
             self.bar.bind("<ButtonRelease-1>", self.on_release)
             self.bar.bind("<Configure>", lambda e: self.draw())
-        row = ui_frame(card)
-        row.pack(fill="x", padx=14, pady=(6 if self.bar else 10, 10))
+        # 一排三區：左邊時間、正中間播放鍵（上一部 / 往回 / 播放 / 往前 / 下一部）、右邊其他
+        self.cols = CenterRow(card)
+        self.cols.frame.pack(fill="x", padx=14, pady=(6 if self.bar else 10, 10))
+        mid, row = self.cols.center, self.cols.right
 
         self.play = self.time = self.vol = self.vol_label = None
         self.sub = self.speed = None
-        if has("track"):
-            ui_button(row, "⏮", lambda: app.pl_step(-1), width=40).pack(side="left", padx=(0, 4))
-        if has("play"):
-            self.play = ui_button(row, "▶ 播放", app.toggle_pause, "btn_primary", width=84)
-            self.play.pack(side="left", padx=(0, 4 if has("track") else 6))
-        if has("track"):
-            ui_button(row, "⏭", lambda: app.pl_step(1), width=40).pack(side="left", padx=(0, 10))
-        if has("seek"):
-            ui_button(row, "⏪", lambda: app.seek(-app.seek_step), width=40).pack(
-                side="left", padx=(0, 4))
-            ui_button(row, "⏩", lambda: app.seek(app.seek_step), width=40).pack(
-                side="left", padx=(0, 6))
         if has("time"):
-            self.time = ui_label(row, "", font=FONTS["mono"], anchor="w")
-            self.time.pack(side="left", padx=(8, 0))
+            self.time = ui_label(self.cols.left, "", font=FONTS["mono"], anchor="w")
+            self.time.pack(side="left", padx=(4, 0))
+        # 大小分三級：播放最大、快轉第二、上一部 / 下一部最小，各組之間留空隙
+        items = []
+        if has("track"):
+            items.append(("track", ui_button(mid, "⏮", lambda: app.pl_step(-1), width=36,
+                                             height=30, font=FONTS["track"])))
+        if has("seek"):
+            items.append(("seek", ui_button(mid, "⏪", lambda: app.seek(-app.seek_step),
+                                            width=46, height=38, font=FONTS["seek"])))
+        if has("play"):
+            self.play = ui_button(mid, "▶", app.toggle_pause, "btn_primary", width=64,
+                                  height=46, font=FONTS["play"])
+            items.append(("play", self.play))
+            self.cols.anchor = self.play
+        if has("seek"):
+            items.append(("seek", ui_button(mid, "⏩", lambda: app.seek(app.seek_step),
+                                            width=46, height=38, font=FONTS["seek"])))
+        if has("track"):
+            items.append(("track", ui_button(mid, "⏭", lambda: app.pl_step(1), width=36,
+                                             height=30, font=FONTS["track"])))
+        for i, (kind, b) in enumerate(items):
+            nxt = items[i + 1][0] if i + 1 < len(items) else None
+            gap = 0 if nxt is None else 12 if "play" in (kind, nxt) else 14
+            b.pack(side="left", padx=(0, gap))
 
         if has("exit"):
             ui_button(row, "退出全螢幕", lambda: app.toggle_fullscreen(False)).pack(
@@ -3506,7 +4727,7 @@ class FullscreenBar:
     def refresh(self):
         app = self.app
         if self.play is not None:
-            text = "▶ 播放" if app.prop("pause") else "⏸ 暫停"
+            text = "▶" if app.prop("pause") else "⏸"
             if self.play.cget("text") != text:
                 self.play.configure(text=text)
         pos = app.cur_pos() or 0
@@ -3554,6 +4775,8 @@ class FullscreenBar:
     def show(self, x0, y0, w, h):
         S = self.app.S
         self.refresh()
+        self.win.update_idletasks()
+        self.cols.arrange()
         self.win.update_idletasks()
         m = int(16 * S)
         bh = self.win.winfo_reqheight()
@@ -3647,6 +4870,222 @@ def probe_duration(path):
     if not m:
         return None
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+
+
+def _int_in(v, lo, hi, default):
+    try:
+        return max(lo, min(hi, int(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def canvas_sides(d):
+    """只取上下左右四個數字（壞掉的當 0）"""
+    d = d if isinstance(d, dict) else {}
+    return {k: _int_in(d.get(k), 0, CANVAS_MAX, 0) for k, _ in CANVAS_SIDES}
+
+
+def canvas_clean(d):
+    d = d if isinstance(d, dict) else {}
+    out = canvas_sides(d)
+    out["gray"] = _int_in(d.get("gray"), 0, 255, 128)
+    out["align"] = d.get("align") if d.get("align") in dict(CANVAS_ALIGNS) else 0
+    out["mask"] = bool(d.get("mask"))
+    out["ratio"] = d.get("ratio") if d.get("ratio") in dict(CANVAS_RATIOS) else "自由"
+    out["out_dir"] = d.get("out_dir") if isinstance(d.get("out_dir"), str) else ""
+    return out
+
+
+def canvas_ratio(w, h, sides, ratio, reset=None):
+    """讓擴展後的大小符合比例 ratio=(寬, 高)：不夠寬就加左右、不夠高就加上下（只會加，不會裁），
+    照原本兩邊的分配比例分（兩邊都沒有就平分），都是偶數。
+    reset="h" / "v"：先清掉左右 / 上下再重算（使用者正在拉另一個方向的邊）"""
+    s = canvas_sides(sides)
+    if not ratio:
+        return s
+    for k, _ in CANVAS_SIDES:        # 先都變偶數，算出來的結果才會跟匯出時一樣
+        s[k] += s[k] % 2
+
+    def frac(a, b):
+        return s[a] / (s[a] + s[b]) if s[a] + s[b] else 0.5
+    fv, fh = frac("top", "bottom"), frac("left", "right")
+    if reset == "v":
+        s["top"] = s["bottom"] = 0
+    elif reset == "h":
+        s["left"] = s["right"] = 0
+    rw, rh = ratio
+
+    def ceil_even(x):
+        n = math.ceil(x - 1e-9)
+        return n + n % 2
+    W, H = w + s["left"] + s["right"], h + s["top"] + s["bottom"]
+    want_w, want_h = ceil_even(H * rw / rh), ceil_even(W * rh / rw)
+    if W in (want_w, want_w - 1) or H in (want_h, want_h - 1):
+        return s               # 已經是這個比例了（只差偶數進位的 1、2 像素）
+    if W < want_w:
+        need = want_w - W
+        a = int(round(need * fh / 2)) * 2
+        s["left"] += a
+        s["right"] += need - a
+    elif H < want_h:
+        need = want_h - H
+        a = int(round(need * fv / 2)) * 2
+        s["top"] += a
+        s["bottom"] += need - a
+    return s
+
+
+def _spread(extra, a, b):
+    """補到倍數多出來的 extra 像素：兩邊都有加就平分（保持偶數），只有一邊加就全給那邊，
+    兩邊都沒加就給右邊 / 下面"""
+    if not extra:
+        return a, b
+    if a and b:
+        half = extra // 2 // 2 * 2
+        return a + half, b + extra - half
+    if a:
+        return a + extra, b
+    return a, b + extra
+
+
+def canvas_plan(w, h, sides, align=0, ratio=None):
+    """原本 w×h 的畫面，四邊各要加多少 → 實際加的像素（都是偶數，影片編碼需要）和新的大小。
+    多補的部分只加在灰色區域，原畫面不動。回傳 {"w", "h", "top", "bottom", "left", "right", "notes"}"""
+    s = canvas_ratio(w, h, sides, ratio)
+    notes = []
+    odd = [name for k, name in CANVAS_SIDES if s[k] % 2]
+    for k, _ in CANVAS_SIDES:
+        s[k] += s[k] % 2
+    if odd:
+        notes.append(f"{'、'.join(odd)}是奇數，各多補 1 像素（影片的寬高要是偶數）")
+    if w % 2 or h % 2:
+        s["right"] += w % 2
+        s["bottom"] += h % 2
+        notes.append("原片的寬或高是奇數，右邊或下面多補 1 像素")
+    W, H = w + s["left"] + s["right"], h + s["top"] + s["bottom"]
+    if align:
+        ew, eh = -W % align, -H % align
+        s["left"], s["right"] = _spread(ew, s["left"], s["right"])
+        s["top"], s["bottom"] = _spread(eh, s["top"], s["bottom"])
+        if ew or eh:
+            notes.append(f"補到 {align} 的倍數：寬多補 {ew}、高多補 {eh}（只加在灰色區域）")
+        W, H = W + ew, H + eh
+    return dict(s, w=W, h=H, notes=notes)
+
+
+def canvas_filter(plan, gray):
+    """FFmpeg 的補邊濾鏡：原畫面放在 (左, 上)，外面填灰色"""
+    g = f"{gray:02x}"
+    return f"pad={plan['w']}:{plan['h']}:{plan['left']}:{plan['top']}:color=0x{g}{g}{g}"
+
+
+def probe_media(path):
+    """用 FFmpeg 讀影片的基本資料（讀不到畫面回傳 None）：
+    {"w", "h"（已算進手機直拍的旋轉）, "dur", "vcodec", "pix", "audio": [聲音格式], "kbps", "vkbps"}"""
+    ff = find_ffmpeg()
+    if not ff:
+        return None
+    try:
+        r = subprocess.run([ff, "-hide_banner", "-i", path], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30,
+                           creationflags=NO_WINDOW)
+    except Exception:
+        return None
+    err = r.stderr
+    line = next((ln for ln in err.splitlines()
+                 if re.search(r"Stream #\S+: Video:", ln) and "attached pic" not in ln), None)
+    if not line:
+        return None
+    size = re.search(r"\b(\d{2,5})x(\d{2,5})\b", line)
+    if not size:
+        return None
+    w, h = int(size.group(1)), int(size.group(2))
+    rot = re.search(r"rotation of (-?[\d.]+) degrees", err) or \
+        re.search(r"rotate\s*:\s*(-?\d+)", err)
+    if rot and round(abs(float(rot.group(1)))) % 180 == 90:
+        w, h = h, w
+    pix = re.search(r"\b((?:yuvj?|nv|p0|gbrp?|rgb|bgr|gray)\w*)", line.split("Video:", 1)[1])
+    vk = re.search(r", (\d+) kb/s", line)
+    tk = re.search(r"bitrate: (\d+) kb/s", err)
+    return {"w": w, "h": h, "dur": probe_duration_text(err),
+            "vcodec": re.search(r"Video: (\w+)", line).group(1),
+            "pix": pix.group(1) if pix else "",
+            "audio": re.findall(r"Stream #\S+: Audio: (\w+)", err),
+            "kbps": int(tk.group(1)) if tk else None, "vkbps": int(vk.group(1)) if vk else None}
+
+
+def probe_duration_text(text):
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if not m:
+        return None
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+
+
+def canvas_video_args(info):
+    """尺寸變了，畫面一定要重新壓縮：用高品質設定（肉眼看不出差別）；
+    最高位元率限制在原片的 1.5 倍，檔案大小才會跟原片差不多（灰色區域幾乎不佔空間）。
+    10 位元的影片用 H.265 保留 10 位元，其他用 H.264"""
+    pix = info.get("pix") or ""
+    if re.search(r"1[02](le|be)?$", pix):
+        args = ["-c:v", "libx265", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p10le",
+                "-tag:v", "hvc1", "-x265-params", "log-level=error"]
+    else:
+        args = ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p"]
+    kbps = info.get("vkbps") or info.get("kbps")
+    if kbps:
+        args += ["-maxrate", f"{int(kbps * 1.5)}k", "-bufsize", f"{int(kbps * 3)}k"]
+    return args
+
+
+def canvas_cmd(ff, src, out, mask_out, plan, gray, info):
+    """擴展畫布的 FFmpeg 指令：原畫面不縮放、不裁切、不調色，只在外圍補灰色；
+    聲音直接複製；每一格都照原樣保留（幀數、長度跟原片一樣）。
+    mask_out：另外輸出黑白遮罩（白色 = 補出來的區域，黑色 = 原畫面）"""
+    pad = canvas_filter(plan, gray)
+    if mask_out:
+        fc = (f"[0:v:0]split=2[a][b];[a]{pad}[v];"
+              f"[b]format=yuv420p,lutyuv=y=16:u=128:v=128,"
+              f"pad={plan['w']}:{plan['h']}:{plan['left']}:{plan['top']}:color=white[m]")
+    else:
+        fc = f"[0:v:0]{pad}[v]"
+    cmd = [ff, "-i", src, "-filter_complex", fc, "-map", "[v]", "-map", "0:a?", "-c:a", "copy",
+           "-sn", "-dn", "-map_metadata", "0", "-map_chapters", "0", "-fps_mode", "passthrough"]
+    cmd += canvas_video_args(info)
+    if out.lower().endswith(".mp4"):
+        cmd += ["-movflags", "+faststart"]
+    cmd.append(out)
+    if mask_out:
+        cmd += ["-map", "[m]", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-c:v", "libx264",
+                "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                mask_out]
+    return cmd
+
+
+def canvas_outputs(src, audio, mask, out_dir=""):
+    """輸出檔名：原檔名_pad.mp4（聲音格式放不進 mp4 時改 mkv）、原檔名_mask.mp4；同名就加 (2)。
+    out_dir 空白 = 存在原影片旁邊"""
+    base = os.path.splitext(src)[0]
+    if out_dir:
+        base = os.path.join(out_dir, os.path.basename(base))
+    ext = ".mp4" if all(a in MP4_AUDIO for a in audio) else ".mkv"
+    return unique_path(base + "_pad" + ext), (unique_path(base + "_mask.mp4") if mask else None)
+
+
+def canvas_folder_files(folder):
+    """資料夾裡的影片（不含子資料夾，也不含做好的 _pad、_mask）"""
+    exts = {e.lstrip("*").lower() for e in VIDEO_TYPES[0][1].split()}
+    try:
+        names = sorted(os.listdir(folder), key=natural_key)
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        stem, ext = os.path.splitext(n)
+        f = os.path.join(folder, n)
+        if ext.lower() in exts and os.path.isfile(f) and \
+                not re.search(r"_(pad|mask)( \(\d+\))?$", stem):
+            out.append(f)
+    return out
 
 
 def thumb_file(key, w):
@@ -4828,7 +6267,7 @@ class SubListWindow:
         card.pack(fill="both", expand=True)
         inner = ui_frame(card)
         inner.pack(fill="both", expand=True, padx=int(8 * S), pady=int(8 * S))
-        self.lb = tk.Listbox(inner, font=(FONT, 10), activestyle="none", bd=0,
+        self.lb = tk.Listbox(inner, font=FONTS["tk10"], activestyle="none", bd=0,
                              highlightthickness=0, bg=T["card"], fg=T["tx"],
                              selectbackground=T["acs"], selectforeground=T["tx"],
                              relief="flat", exportselection=False)
@@ -5045,7 +6484,8 @@ class XuanFrame:
         self.S = max(1.0, root.winfo_fpixels("1i") / 96)  # 螢幕縮放比例（125% = 1.25）
         self.q = queue.Queue()          # 背景執行緒 → 主畫面 的訊息
         self.settings = load_settings()
-        set_theme(self.settings["theme"])
+        apply_fonts(self.settings["ui_font"], self.settings["ui_size"])
+        set_theme(self.settings["theme"], self.settings["custom_theme"])
         self.path = None                # 目前影片的路徑
         self.key = None                 # 書籤用的影片身分證
         self.loading_since = None       # 影片開始讀取的時間
@@ -5084,8 +6524,10 @@ class XuanFrame:
         self.resume_done = False           # 這部影片檢查過續播了沒
         self.view = dict(VIEW_DEFAULT)     # 畫面調整（見 VIEW_DEFAULT）
         self.view_dlg = None               # 畫面調整的小視窗
+        self.canvas_dlg = None             # 擴展畫布的小視窗
+        self.canvas_preview = False        # 播放畫面上預覽擴展畫布
         self.info_dlg = None               # 影音資訊的小視窗（按鈕是開關）
-        self._vf_now = ""                  # 目前套用的翻轉濾鏡
+        self._vf_now = ""                  # 目前套用的濾鏡（翻轉、擴展畫布的預覽）
         self.pv_cache = {}                 # 時間軸預覽圖：時間 → 圖片（只有目前這部）
         self.pv_want = None                # 背景要做的預覽圖：(影片, 路徑, 時間, 濾鏡)
         self.pv_event = threading.Event()
@@ -5148,6 +6590,7 @@ class XuanFrame:
         self.bind_mpv_keys()
         self.relayout(force=True)
         self.set_job(None)
+        self.update_media_controls()      # 還沒開影片：「匯出」先不能按
         self.update_chips()
         self.update_fav_button()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -5175,9 +6618,14 @@ class XuanFrame:
 
     def apply_settings(self, s):
         old = self.settings
+        # 擴展畫布的數值在它自己的小視窗改（設定視窗開著時也可能改了）：用最新的
+        s["canvas"], s["canvas_files"] = old["canvas"], old["canvas_files"]
         self.settings = s
         self.save_settings()
-        if old.get("theme") != s.get("theme"):
+        if (old.get("ui_font"), old.get("ui_size")) != (s["ui_font"], s["ui_size"]):
+            apply_fonts(s["ui_font"], s["ui_size"])
+        if old.get("theme") != s.get("theme") or \
+                s["theme"] == CUSTOM_THEME and old.get("custom_theme") != s["custom_theme"]:
             self.apply_theme()
         if not self.fullscreen:
             self.apply_topmost()
@@ -5198,6 +6646,12 @@ class XuanFrame:
                 self.auto_select_sub()
         self.update_sub_dm_parts()
         self.update_video_parts()
+        self.update_clip_parts()
+        if not self.mod("canvas"):
+            if self.canvas_preview:
+                self.set_canvas_preview(False)
+            if self.canvas_dlg is not None and self.canvas_dlg.winfo_exists():
+                self.canvas_dlg.destroy()
         self.update_chips()
         self.update_update_hint()
         self.shot_chip.configure(text=s["screenshot_format"].upper())
@@ -5221,7 +6675,7 @@ class XuanFrame:
         return widget
 
     def apply_theme(self):
-        set_theme(self.settings["theme"])
+        set_theme(self.settings["theme"], self.settings["custom_theme"])
         self.root.configure(fg_color=T["bg"])
         titlebar_theme(self.root)
         for widget, kind, on in self.reg:
@@ -5264,13 +6718,13 @@ class XuanFrame:
         if self.pv_tip is not None:
             self.pv_tip.hide()
 
-    def button(self, parent, text, cmd, kind="btn", width=0, on="card"):
+    def button(self, parent, text, cmd, kind="btn", width=0, on="card", height=32, font=None):
         def run():
             cmd()
             self.root.focus_set()  # 按完把焦點還給主視窗，快捷鍵才不會失效
-        b = ctk.CTkButton(parent, text=text, command=run, width=width or 28, height=32,
+        b = ctk.CTkButton(parent, text=text, command=run, width=width or 28, height=height,
                           corner_radius=10,
-                          font=FONTS["b" if kind == "btn_primary" else "ui"])
+                          font=font or FONTS["b" if kind == "btn_primary" else "ui"])
         return self.w(b, kind, on)
 
     def label(self, parent, text, kind="label", font=None, on="card", **kw):
@@ -5286,17 +6740,18 @@ class XuanFrame:
                               dynamic_resizing=False)
         self.w(o, "option")
         o.set(value)
+        fit_option(o, width)
         return o
 
     def module_card(self, title, icon, module=None, pinned=False):
         """一個功能模組 = 一張圓角卡片（視窗變窄時整張換到下一排）
-        pinned=True：固定放在最前面那一排（影片卡、播放卡），其他卡片從下一排開始"""
+        pinned=True：固定放在最前面（清單卡），其他卡片照順序排在後面"""
         holder = self.w(tk.Frame(self.btn_area, bd=0, highlightthickness=0), "tkbg")
         card = self.w(ctk.CTkFrame(holder, corner_radius=12, border_width=1), "card", on="bg")
         card.pack(fill="both", expand=True)
         # 小標題放在卡片左邊（跟按鈕同一行），比較不佔高度，影片畫面才夠大
-        self.label(card, f"{icon} {title}", kind="muted", font=FONTS["head"]).pack(
-            side="left", padx=(12, 8), pady=8)
+        self.card_title = self.label(card, f"{icon} {title}", kind="muted", font=FONTS["head"])
+        self.card_title.pack(side="left", padx=(12, 8), pady=8)
         body = self.frame(card)
         body.pack(side="left", fill="both", expand=True, padx=(0, 10), pady=8)
         self.groups.append((holder, module, pinned))
@@ -5385,6 +6840,9 @@ class XuanFrame:
         self.settings_btn = self.button(bottom, "⚙ 設定", self.open_settings, width=80,
                                         on="bg")
         self.settings_btn.pack(side="right")
+        self.help_btn = self.button(bottom, "？ 說明", self.open_help, width=70, on="bg")
+        self.help_btn.pack(side="right", padx=(0, 6))
+        self.tip(self.help_btn, lambda: f"使用說明（{self.kname('help')}）")
         # 設定按鈕右上角的小紅點：有東西可以更新時出現
         d = int(9 * S)
         self.update_dot = tk.Canvas(bottom, width=d, height=d, highlightthickness=0, bd=0,
@@ -5401,7 +6859,7 @@ class XuanFrame:
                                     width=110, anchor="e", on="bg")
         self.job_label.pack(side="right")
         self.status = self.w(tk.Label(bottom, text="按「開啟」選影片，或把影片拖到程式圖示上",
-                                      anchor="w", font=(FONT, 9), bd=0), "tkstatus")
+                                      anchor="w", font=FONTS["tk9"], bd=0), "tkstatus")
         self.status.pack(side="left", fill="x", expand=True)
 
         # ---- 功能卡片（依照視窗寬度自動排成一排或好幾排）----
@@ -5411,46 +6869,55 @@ class XuanFrame:
         self.btn_area.bind("<Configure>", self.relayout)
         self.groups = []
 
-        # 第一排（固定）：影片卡、播放卡、清單卡
-        g = self.module_card("影片", "▣", pinned=True)
+        # ---- 播放列（固定在時間軸下面）：左邊「開啟檔案 ▾」、正中間播放鍵、右邊速度和音量 ----
+        pbar = self.w(ctk.CTkFrame(self.controls, corner_radius=14, border_width=1), "card",
+                      on="bg")
+        pbar.pack(fill="x", pady=(10, 0), before=self.btn_area)
+        self.play_row = prow = CenterRow(pbar, paint=self.w, spread=True)
+        prow.frame.pack(fill="x", padx=12, pady=8)
+        g = prow.left
         self.open_btn = self.button(g, "開啟檔案", self.open_file)
+        self.tip(self.open_btn, lambda: f"選影片（{self.kname('open')}），也可以把影片拖進來")
         self.recent_btn = self.button(g, "▾", self.popup_recent, width=28)
-        self.tip(self.recent_btn, "最近開啟")
+        self.tip(self.recent_btn, "開啟資料夾、最近開啟")
         self.recent_menu = ui_menu(self.root)
-        self.open_dir_btn = self.button(g, "開啟資料夾", self.open_folder)
-        self.tip(self.open_dir_btn, "把資料夾裡所有影片照檔名順序加進播放清單（不含子資料夾）")
-        self.video_parts = [(self.open_btn, None), (self.recent_btn, "recent"),
-                            (self.open_dir_btn, "playlist")]
-        self.export_whole_btn = self.button(g, "匯出整部", self.export_whole, "btn_primary")
-        self.video_parts.append((self.export_whole_btn, None))
+        self.video_parts = [(self.open_btn, None), (self.recent_btn, "menu")]
         self.update_video_parts()
 
-        # 播放卡用小圖示省空間（第一排要放得下三張卡），滑鼠停上去有說明
-        g = self.module_card("播放", "▶", pinned=True)
-        self.prev_btn = self.button(g, "⏮", lambda: self.pl_step(-1), width=34)
-        self.prev_btn.pack(side="left", padx=(0, 4))
+        # 大小分三級：播放最大、快轉第二、上一部 / 下一部最小，各組之間留空隙
+        g = prow.center
+        self.prev_btn = self.button(g, "⏮", lambda: self.pl_step(-1), width=32, height=28,
+                                    font=FONTS["track"])
+        self.prev_btn.pack(side="left", padx=(0, 14))
         self.tip(self.prev_btn, lambda: f"上一部（{self.kname('prev')}）")
-        self.play_btn = self.button(g, "▶", self.toggle_pause, "btn_primary", width=42)
-        self.play_btn.pack(side="left", padx=(0, 4))
+        self.back_btn = self.button(g, "⏪", lambda: self.seek(-self.seek_step), width=42,
+                                    height=34, font=FONTS["seek"])
+        self.back_btn.pack(side="left", padx=(0, 10))
+        self.play_btn = self.button(g, "▶", self.toggle_pause, "btn_primary", width=60,
+                                    height=42, font=FONTS["play"])
+        self.play_btn.pack(side="left", padx=(0, 10))
         self.tip(self.play_btn, lambda: f"播放／暫停（{self.kname('pause')}）")
-        self.next_btn = self.button(g, "⏭", lambda: self.pl_step(1), width=34)
-        self.next_btn.pack(side="left", padx=(0, 12))
+        prow.anchor = self.play_btn
+        self.fwd_btn = self.button(g, "⏩", lambda: self.seek(self.seek_step), width=42,
+                                   height=34, font=FONTS["seek"])
+        self.fwd_btn.pack(side="left", padx=(0, 14))
+        self.next_btn = self.button(g, "⏭", lambda: self.pl_step(1), width=32, height=28,
+                                    font=FONTS["track"])
+        self.next_btn.pack(side="left", padx=(0, 24))
         self.tip(self.next_btn, lambda: f"下一部（{self.kname('next')}）")
-        self.back_btn = self.button(g, "⏪", lambda: self.seek(-self.seek_step), width=34)
-        self.back_btn.pack(side="left", padx=(0, 4))
         step = self.settings["seek_step"] if self.settings["seek_step"] in dict(SEEK_STEPS) \
             else "5秒"
+        self.label(g, "快轉秒數", kind="muted", font=FONTS["head"]).pack(side="left", padx=(0, 6))
         self.step_box = self.option(g, [n for n, _ in SEEK_STEPS], step, self.on_seek_step, 74)
-        self.step_box.pack(side="left", padx=(0, 4))
-        self.fwd_btn = self.button(g, "⏩", lambda: self.seek(self.seek_step), width=34)
-        self.fwd_btn.pack(side="left")
+        self.step_box.pack(side="left")
+        self.tip(self.step_box, "⏪ ⏩ 一次跳多少")
         self.tip(self.back_btn, lambda: f"往回 {self.step_box.get()}（{self.kname('back')}，"
                  f"{self.kname('back_big')} 跳 10 倍）")
         self.tip(self.fwd_btn, lambda: f"往前 {self.step_box.get()}（{self.kname('fwd')}，"
                  f"{self.kname('fwd_big')} 跳 10 倍）")
         self.update_step_buttons()
-        # 同一張卡片裡：速度、音量（用細線隔開）
-        self.divider(g)
+
+        g = prow.right
         self.speed_box = self.option(g, [f"{v}x" for v in ("0.25", "0.5", "0.75", "1.0", "1.25",
                                                          "1.5", "2.0", "3.0")],
                                      "1.0x", self.on_speed, 74)
@@ -5458,7 +6925,7 @@ class XuanFrame:
         self.tip(self.speed_box, "播放速度")
         self.divider(g)
         self.vol = self.w(ctk.CTkSlider(g, from_=0, to=VOLUME_MAX, number_of_steps=VOLUME_MAX,
-                                        width=70, height=16,
+                                        width=90, height=16,
                                         command=lambda v: self.set_volume(float(v), True)),
                           "slider")
         self.vol.pack(side="left")
@@ -5469,6 +6936,7 @@ class XuanFrame:
         self.vol_label.bind("<Button-1>", lambda e: self.toggle_mute())
         self.tip(self.vol_label, lambda: f"點一下靜音，再點一下恢復（{self.kname('mute')} 也可以）")
 
+        # 功能卡片：清單卡放最前面，其他照順序
         g = self.module_card("清單", "☰", "playlist", pinned=True)
         self.fav_btn = self.button(g, "☆", self.fav_toggle, width=34)
         self.fav_btn.pack(side="left", padx=(0, 6))
@@ -5481,20 +6949,20 @@ class XuanFrame:
 
         # 第二排以後：其他功能
 
-        g = self.module_card("剪輯與匯出", "✂", "clip")
-        self.button(g, "[ 起點", self.set_clip_a).pack(side="left", padx=(0, 6))
-        self.button(g, "終點 ]", self.set_clip_b).pack(side="left", padx=(0, 6))
-        self.button(g, "清除", self.clear_clip).pack(side="left", padx=(0, 6))
-        self.button(g, "匯出片段", self.export_clip, "btn_primary").pack(side="left")
-
-        g = self.module_card("書籤", "▼", "bookmark")
-        self.button(g, "＋ 加書籤", self.add_bookmark).pack(side="left", padx=(0, 6))
-        self.button(g, "書籤清單", self.show_bookmarks).pack(side="left")
-
-        g = self.module_card("截圖", "◎", "screenshot")
-        self.button(g, "截圖", self.screenshot).pack(side="left", padx=(0, 6))
+        # 剪輯與截圖：一直都在。剪輯、截圖在設定裡關掉時藏起各自那組，都關掉就只剩「匯出」
+        g = self.module_card("剪輯與截圖", "✂")
+        self.clip_title = self.card_title
+        self.clip_parts = [self.button(g, "[ 起點", self.set_clip_a),
+                           self.button(g, "終點 ]", self.set_clip_b),
+                           self.button(g, "清除", self.clear_clip)]
+        self.tip(self.clip_parts[0], lambda: f"起點設在現在的位置（{self.kname('clip_a')}）")
+        self.tip(self.clip_parts[1], lambda: f"終點設在現在的位置（{self.kname('clip_b')}）")
+        self.export_btn = self.button(g, "匯出", self.export)
+        self.tip(self.export_btn, "匯出片段或整部：轉檔、只取聲音、GIF…（在下一個視窗選範圍）")
+        self.shot_div = self.divider(g)
+        self.shot_btn = self.button(g, "截圖", self.screenshot)
+        self.tip(self.shot_btn, lambda: f"存下現在的畫面（{self.kname('shot')}）")
         self.crop_btn = self.button(g, "框選", self.crop_toggle)
-        self.crop_btn.pack(side="left", padx=(0, 8))
         self.tip(self.crop_btn, lambda: f"框出畫面的一部分：截圖和匯出只輸出框裡的範圍"
                                         f"（{self.kname('crop')}）")
         # 格式小標籤：點一下就在 PNG / JPG 之間切換
@@ -5502,7 +6970,12 @@ class XuanFrame:
                                               font=FONTS["head"], corner_radius=12, height=26,
                                               width=52, command=self.toggle_shot_format),
                                 "btn_chip")
-        self.shot_chip.pack(side="left")
+        self.shot_parts = [self.shot_div, self.shot_btn, self.crop_btn, self.shot_chip]
+        self.update_clip_parts()
+
+        g = self.module_card("書籤", "▼", "bookmark")
+        self.button(g, "＋ 加書籤", self.add_bookmark).pack(side="left", padx=(0, 6))
+        self.button(g, "書籤清單", self.show_bookmarks).pack(side="left")
 
         title, mods = "字幕", ("subtitle",)
         g = self.module_card(title, "Aa", mods)
@@ -5547,20 +7020,57 @@ class XuanFrame:
         self.tip(self.info_btn,
                  lambda: f"解析度、編碼、檔案大小…再按一次關掉（{self.kname('info')}）")
 
+        # 擴展畫布（預設關掉，在 設定 → 功能與卡片 打開）
+        g = self.module_card("擴展畫布", "▣", "canvas")
+        self.canvas_switch = self.w(ctk.CTkSwitch(g, text="預覽", font=FONTS["ui"],
+                                                  switch_width=40, switch_height=22, width=40,
+                                                  command=lambda: self.set_canvas_preview(
+                                                      bool(self.canvas_switch.get()))), "switch")
+        self.canvas_switch.pack(side="left", padx=(0, 10))
+        self.tip(self.canvas_switch, "在播放畫面上看加了灰色區域的樣子")
+        b = self.button(g, "設定與匯出", self.open_canvas)
+        b.pack(side="left", padx=(0, 8))
+        self.tip(b, "四邊各加多少、灰色值、遮罩、補到倍數、整個資料夾批量處理")
+        self.canvas_info = self.label(g, "", kind="muted", font=FONTS["small"])
+        self.canvas_info.pack(side="left")
+        self.canvas_update_card()
+
     def update_video_parts(self):
-        """影片卡：設定裡關掉的功能，按鈕藏起來"""
+        """播放列左邊：開啟檔案 ▾（▾ 裡沒東西可選時藏起來）"""
         for w, _ in self.video_parts:
             w.pack_forget()
-        shown = [w for w, module in self.video_parts if module is None or self.mod(module)]
-        old = getattr(self, "_video_shown", None)
-        self._video_shown = shown
-        if old is not None and old != shown:
-            self.root.after_idle(lambda: self.relayout(force=True))
+        shown = []
+        for w, module in self.video_parts:
+            if module == "menu":
+                ok = bool(self.open_menu_items()) or self.mod("recent")
+            else:
+                ok = module is None or self.mod(module)
+            if ok:
+                shown.append(w)
         for i, w in enumerate(shown):
-            gap = 0 if i == len(shown) - 1 else 6
-            if w is self.open_btn and i + 1 < len(shown) and shown[i + 1] is self.recent_btn:
-                gap = 2           # ▾ 緊貼著「開啟檔案」
+            gap = 0 if i == len(shown) - 1 else 2 if w is self.open_btn else 8
             w.pack(side="left", padx=(0, gap))
+
+    def update_clip_parts(self):
+        """剪輯與截圖卡：剪輯關掉就藏起點、終點；截圖關掉就藏截圖那組；
+        兩個都關掉只留「匯出」（按了就是匯出整部），卡片改叫「匯出」"""
+        on, shot = self.mod("clip"), self.mod("screenshot")
+        for w in self.clip_parts + [self.export_btn] + self.shot_parts:
+            w.pack_forget()
+        if on:
+            for w in self.clip_parts:
+                w.pack(side="left", padx=(0, 6))
+        self.export_btn.pack(side="left")
+        if shot:
+            self.shot_div.pack(side="left", padx=int(10 * self.S))
+            self.shot_btn.pack(side="left", padx=(0, 6))
+            self.crop_btn.pack(side="left", padx=(0, 8))
+            self.shot_chip.pack(side="left")
+        text = ("✂ 剪輯與截圖" if shot else "✂ 剪輯與匯出") if on else \
+            ("◎ 截圖與匯出" if shot else "⇩ 匯出")
+        if self.clip_title.cget("text") != text:
+            self.clip_title.configure(text=text)
+            self.root.after_idle(lambda: self.relayout(force=True))
 
     def tip(self, widget, text):
         """滑鼠停在元件上時顯示說明（text 可以是函式，每次顯示時再決定文字）"""
@@ -5661,9 +7171,9 @@ class XuanFrame:
                 return
 
     def update_media_controls(self):
-        """匯出整部：影片讀好才能按"""
+        """匯出：影片讀好才能按"""
         ready = bool(self.path)
-        self.export_whole_btn.configure(state="normal" if ready else "disabled")
+        self.export_btn.configure(state="normal" if ready else "disabled")
 
     def update_chips(self):
         """頂部的小標籤"""
@@ -6040,9 +7550,14 @@ class XuanFrame:
                 pass
 
     def open_help(self):
-        """F1：打開設定，跳到「使用說明」"""
-        dlg = SettingsDialog(self)
-        dlg.after(120, lambda: dlg.winfo_exists() and dlg.jump("使用說明"))
+        """F1 或「？ 說明」：打開使用說明（已經開著就拉到最前面）"""
+        dlg = getattr(self, "help_dlg", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.deiconify()
+            dlg.lift()
+            dlg.focus_force()
+            return
+        self.help_dlg = HelpDialog(self)
 
     def do_action(self, action):
         module = ACTION_MODULE.get(action)
@@ -6190,6 +7705,8 @@ class XuanFrame:
         self.update_media_controls()
         self.update_chips()
         self.pl_on_loaded()
+        self.canvas_refresh()
+        self.root.after(500, self.canvas_refresh)   # 畫面大小有時晚一點才讀到
         self.apply_resume()
         self.add_recent(self.path, self.pl_meta(self.path).get("title"))
 
@@ -6330,34 +7847,63 @@ class XuanFrame:
         self.status.config(text=f"從 {fmt_time(pos)[:8]} 接著播（上次看到這裡；"
                                 "設定 → 播放 可以關掉續播）")
 
+    @staticmethod
+    def recent_key(path):
+        """最近開啟：怎樣算同一部（本機檔案不管大小寫、斜線方向；其他用 media_key）"""
+        if is_stream(path):
+            return media_key(path)
+        return os.path.normcase(os.path.abspath(path))
+
     def recent_list(self):
         items = self.settings.get("recent")
-        return [r for r in items if isinstance(r, dict) and isinstance(r.get("path"), str)] \
-            if isinstance(items, list) else []
+        out, seen = [], set()
+        for r in items if isinstance(items, list) else []:
+            if isinstance(r, dict) and isinstance(r.get("path"), str):
+                k = self.recent_key(r["path"])
+                if k not in seen:        # 重複的只留最新那筆（排在前面的）
+                    seen.add(k)
+                    out.append(r)
+        return out
 
     def add_recent(self, path, title):
-        items = [r for r in self.recent_list() if r["path"] != path]
+        key = self.recent_key(path)
+        items = [r for r in self.recent_list() if self.recent_key(r["path"]) != key]
         items.insert(0, {"path": path, "title": title or os.path.basename(path)})
         self.settings["recent"] = items[:RECENT_MAX]
         self.save_settings()
 
+    def open_menu_items(self):
+        """「開啟檔案 ▾」上半部的項目：[(文字, 動作, 快捷鍵)]"""
+        items = []
+        if self.mod("playlist"):
+            items.append(("開啟資料夾…", self.open_folder, ""))
+        return items
+
     def popup_recent(self):
+        """「開啟檔案 ▾」：開啟資料夾、最近開啟…"""
         self.recent_menu.destroy()
         self.recent_menu = m = ui_menu(self.root)
-        items = self.recent_list()
-        if not items:
-            m.add_command(label="（還沒有開過影片）", state="disabled")
-        for r in items:
-            p = r["path"]
-            title = r.get("title") or os.path.basename(p)
-            title = title if len(title) <= 60 else title[:58] + "…"
-            missing = not is_stream(p) and not os.path.isfile(p)
-            m.add_command(label=("● " if p == self.path else "　 ") + title +
-                          ("（找不到檔案）" if missing else ""),
-                          command=lambda p=p: self.open_recent(p))
-        if items:
-            m.add_separator()
-            m.add_command(label="清除紀錄", command=self.clear_recent)
+        top = self.open_menu_items()
+        for label, cmd, key in top:
+            m.add_command(label=label, command=cmd, accelerator=key)
+        if self.mod("recent"):
+            if top:
+                m.add_separator()
+            m.add_command(label="最近開啟", state="disabled")
+            items = self.recent_list()
+            if not items:
+                m.add_command(label="　 （還沒有開過影片）", state="disabled")
+            for r in items:
+                p = r["path"]
+                title = r.get("title") or os.path.basename(p)
+                title = title if len(title) <= 60 else title[:58] + "…"
+                missing = not is_stream(p) and not os.path.isfile(p)
+                m.add_command(label=("● " if p == self.path else "　 ") + title +
+                              ("（找不到檔案）" if missing else ""),
+                              command=lambda p=p: self.open_recent(p))
+            if items:
+                m.add_separator()
+                m.add_command(label="清除最近開啟", command=self.clear_recent)
         b = self.recent_btn
         m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 2)
 
@@ -6410,6 +7956,7 @@ class XuanFrame:
         self.set_audio_delay(0, quiet=True)     # 換影片：聲音延遲歸零
         self.crop_cancel(quiet=True)            # 框選是上一部的
         self.reset_view(quiet=True)             # 畫面調整也恢復
+        self.canvas_refresh()                   # 擴展畫布換成這支的數值（預覽等讀好再套）
         self.pv_cache.clear()                   # 時間軸預覽圖是上一部的
         self.mpv.pause = False
         local = True
@@ -6900,15 +8447,16 @@ class XuanFrame:
             # 翻轉用 FFmpeg 的濾鏡：顯示卡解出來的畫面不能直接套（會被 mpv 自動停用），
             # 要翻轉時改成「解碼後複製回來」的模式；不翻轉就換回顯示卡直接解，比較省電
             flips = ",".join(f for f, on in (("hflip", v["hflip"]), ("vflip", v["vflip"])) if on)
-            if flips != self._vf_now:
-                if flips:
+            vf = ",".join(f for f in (flips, self.canvas_vf()) if f)
+            if vf != self._vf_now:
+                if vf:
                     self.mpv["hwdec"] = "auto-copy-safe"
                     self.mpv.command("vf", "set", "")
-                    self.mpv.command("vf", "set", flips)
+                    self.mpv.command("vf", "set", vf)
                 else:
                     self.mpv.command("vf", "set", "")
                     self.mpv["hwdec"] = "auto-safe"
-                self._vf_now = flips
+                self._vf_now = vf
         except Exception:
             pass
         self.media = None              # 轉了 90° 長寬會對調，重新讀
@@ -6944,6 +8492,208 @@ class XuanFrame:
         if not self.need_file():
             return
         self.set_view(rot=self.view["rot"] + d)
+
+    # ================= 擴展畫布 =================
+    def canvas_key(self, path=None):
+        return os.path.normcase(os.path.abspath(path or self.path))
+
+    def canvas_own(self, path=None):
+        """這支影片自己的數值（沒有就是 None，用共用的）"""
+        if not (path or self.path):
+            return None
+        return self.settings["canvas_files"].get(self.canvas_key(path))
+
+    def canvas_sides_for(self, path=None):
+        return self.canvas_own(path) or canvas_sides(self.settings["canvas"])
+
+    def canvas_plan_for(self, size, path=None):
+        c = self.settings["canvas"]
+        return canvas_plan(size[0], size[1], self.canvas_sides_for(path), c["align"],
+                           dict(CANVAS_RATIOS)[c["ratio"]])
+
+    def canvas_vf(self):
+        """播放畫面上的預覽濾鏡（mpv 會在套濾鏡之後才轉手機直拍的方向，所以上下左右要換回來）"""
+        if not (self.canvas_preview and self.path and self.mod("canvas")):
+            return ""
+        size = self.get_media()["size"]
+        if not size:
+            return ""
+        plan = self.canvas_plan_for(size)
+        if (plan["w"], plan["h"]) == tuple(size):
+            return ""
+        rot = round((self.prop("video_params") or {}).get("rotate") or 0) % 360
+        t, b, l, r, W, H = (plan[k] for k in ("top", "bottom", "left", "right", "w", "h"))
+        if rot == 90:
+            t, r, b, l, W, H = r, b, l, t, H, W
+        elif rot == 180:
+            t, b, l, r = b, t, r, l
+        elif rot == 270:
+            t, r, b, l, W, H = l, t, r, b, H, W
+        pad = canvas_filter(dict(top=t, bottom=b, left=l, right=r, w=W, h=H),
+                            self.settings["canvas"]["gray"])
+        return f"lavfi=[{pad}]"
+
+    def set_canvas_preview(self, on):
+        on = bool(on) and self.mod("canvas")
+        self.canvas_preview = on
+        if on and self.crop_mode:
+            self.crop_cancel(quiet=True)          # 框選的位置對不上加了灰邊的畫面
+        self.apply_view()
+        if bool(self.canvas_switch.get()) != on:
+            (self.canvas_switch.select if on else self.canvas_switch.deselect)()
+        dlg = self.canvas_dlg
+        if dlg is not None and dlg.winfo_exists() and bool(dlg.preview_sw.get()) != on:
+            (dlg.preview_sw.select if on else dlg.preview_sw.deselect)()
+        if on and not self.path:
+            self.status.config(text="擴展畫布：開影片後就會在畫面上預覽")
+        else:
+            self.status.config(text="擴展畫布：預覽" + ("開啟" if on else "關閉"))
+
+    def canvas_changed(self):
+        """數值改了：存檔、更新預覽和卡片上的說明"""
+        self.save_settings()
+        if self.canvas_preview:
+            self.apply_view()
+        self.canvas_update_card()
+
+    def canvas_refresh(self):
+        """換影片、影片讀好時：預覽和小視窗改成這支的數值"""
+        if self.canvas_preview:
+            self.apply_view()
+        self.canvas_update_card()
+        if self.canvas_dlg is not None and self.canvas_dlg.winfo_exists():
+            self.canvas_dlg.load()
+
+    def canvas_update_card(self):
+        sides = self.canvas_sides_for()
+        parts = [f"{n}{sides[k]}" for k, n in CANVAS_SIDES if sides[k]]
+        text = " ".join(parts) if parts else "還沒設定"
+        if self.canvas_own():
+            text = "這支：" + text
+        if self.canvas_info.cget("text") != text:
+            self.canvas_info.configure(text=text)
+
+    def open_canvas(self):
+        if self.canvas_dlg is not None and self.canvas_dlg.winfo_exists():
+            self.canvas_dlg.lift()
+            return
+        self.canvas_dlg = CanvasDialog(self)
+
+    def canvas_out_dir(self, folder, parent=None):
+        """檢查存檔資料夾：空白 = 存在原影片旁邊（回傳 ""）；不存在就問要不要建立。
+        不能用就回傳 None"""
+        folder = (folder or "").strip().strip('"').strip()
+        if not folder:
+            return ""
+        folder = os.path.abspath(os.path.expandvars(folder))
+        if os.path.isdir(folder):
+            return folder
+        if not messagebox.askyesno("擴展畫布", f"資料夾不存在：\n{folder}\n\n要建立它嗎？",
+                                   parent=parent or self.root):
+            return None
+        try:
+            os.makedirs(folder, exist_ok=True)
+            return folder
+        except OSError as e:
+            messagebox.showerror("擴展畫布", f"沒辦法建立資料夾：\n{folder}\n\n{e}",
+                                 parent=parent or self.root)
+            return None
+
+    def canvas_export(self, paths, out_dir=None, parent=None):
+        """在背景一支一支做（單支也走這裡）；讀不到畫面、四邊都是 0 的跳過。
+        out_dir=None：用設定的存檔位置（空白 = 存在原影片旁邊）；有給就是「這次存到」"""
+        if not self.check_busy():
+            return
+        out_dir = self.canvas_out_dir(self.settings["canvas"]["out_dir"] if out_dir is None
+                                      else out_dir, parent)
+        if out_dir is None:
+            return
+        ff = self.check_ffmpeg()
+        if not ff:
+            return
+        c = dict(self.settings["canvas"])
+        todo = [(p, self.canvas_sides_for(p)) for p in paths]
+        label = "擴展畫布"
+        self.busy = True
+        self.cancelled = False
+        self.job_out = None
+        self.set_job(label)
+        self.status.config(text=f"{label}中…（按進度條旁的 ✕ 可以取消）")
+
+        def run_one(cmd, dur, tag):
+            full = [cmd[0], "-y", "-hide_banner", "-loglevel", "error",
+                    "-progress", "pipe:1", "-nostats"] + cmd[1:]
+            proc = subprocess.Popen(full, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                    errors="replace", creationflags=NO_WINDOW)
+            self.proc = proc
+            if self.cancelled:
+                kill_tree(proc)
+            err = []
+            t = threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True)
+            t.start()
+            parse, last = ffmpeg_progress(dur or 0, tag), 0.0
+            for line in proc.stdout:
+                res = parse(line.strip())
+                if res is not None and time.time() - last > 0.2:
+                    last = time.time()
+                    pct = max(0, min(100, res[0]))
+                    self.q.put(("progress", (tag, pct)))
+                    self.q.put(("status", f"{tag}… {pct:.0f}%"))
+            proc.wait()
+            t.join(timeout=2)
+            return proc.returncode, "".join(err).strip()
+
+        def work():
+            start = time.time()
+            done, skipped, failed = [], [], []
+            try:
+                for i, (src, sides) in enumerate(todo):
+                    if self.cancelled:
+                        break
+                    name = os.path.basename(src)
+                    tag = f"{label} {i + 1}/{len(todo)}" if len(todo) > 1 else label
+                    self.q.put(("progress", (tag, None)))
+                    info = probe_media(src)
+                    if not info:
+                        skipped.append(f"{name}（讀不到畫面）")
+                        continue
+                    plan = canvas_plan(info["w"], info["h"], sides, c["align"],
+                                       dict(CANVAS_RATIOS)[c["ratio"]])
+                    if (plan["w"], plan["h"]) == (info["w"], info["h"]):
+                        skipped.append(f"{name}（四邊都是 0）")
+                        continue
+                    out, mask = canvas_outputs(src, info["audio"], c["mask"], out_dir)
+                    self.job_out = out
+                    code, err = run_one(canvas_cmd(ff, src, out, mask, plan, c["gray"], info),
+                                        info["dur"], tag)
+                    if self.cancelled or code != 0:
+                        self.remove_partial(out)
+                        self.remove_partial(mask)
+                        if not self.cancelled:
+                            failed.append(f"{name}：{err[-400:]}")
+                        continue
+                    done.append(out)
+            except Exception as e:
+                failed.append(str(e))
+            finally:
+                self.proc = None
+            secs = time.time() - start
+            note = ("\n跳過：" + "、".join(skipped[:8]) + ("…" if len(skipped) > 8 else "")) \
+                if skipped else ""
+            if self.cancelled:
+                self.q.put(("done", (None, f"{label}已取消（完成 {len(done)} 支）", "")))
+            elif failed:
+                self.q.put(("done", (False, f"{label}：完成 {len(done)} 支、失敗 {len(failed)} 支"
+                                     + note, "\n\n".join(failed))))
+            elif not done:
+                self.q.put(("done", ("info", f"{label}：沒有要處理的影片" + note, "")))
+            else:
+                shown = "\n".join(done[:5]) + ("\n…" if len(done) > 5 else "")
+                self.q.put(("done", (True, f"{label}完成（{len(done)} 支，{secs:.0f} 秒）：\n"
+                                     f"{shown}{note}", "")))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def open_view_dialog(self):
         if self.view_dlg is not None and self.view_dlg.winfo_exists():
@@ -7200,6 +8950,8 @@ class XuanFrame:
     def crop_start(self):
         if not self.need_file():
             return
+        if self.canvas_preview:
+            self.set_canvas_preview(False)      # 框選要照原本的畫面框
         if not self.get_media()["video"]:
             self.status.config(text="這個檔案沒有畫面，不能框選")
             return
@@ -7737,7 +9489,7 @@ class XuanFrame:
         body.pack(fill="both", expand=True, padx=14, pady=12)
         card = ui_card(body, on="bg", radius=12)
         card.pack(fill="both", expand=True)
-        lb = tk.Listbox(card, font=(FONT, 10), activestyle="none", bd=0, highlightthickness=0,
+        lb = tk.Listbox(card, font=FONTS["tk10"], activestyle="none", bd=0, highlightthickness=0,
                         bg=T["card"], fg=T["tx"], selectbackground=T["acs"],
                         selectforeground=T["tx"], relief="flat")
         lb.pack(fill="both", expand=True, padx=int(12 * S), pady=int(10 * S))
@@ -8107,61 +9859,76 @@ class XuanFrame:
 
 
     def export_clip(self):
-        """匯出 [ ] 片段"""
+        """打開匯出視窗，範圍先選「片段」"""
+        self.export("clip")
+
+    def export_whole(self):
+        """打開匯出視窗，範圍先選「整部」"""
+        self.export("whole")
+
+    def export(self, prefer=None):
+        """匯出：視窗最上面選範圍（片段 / 整部），下面的選項跟著範圍換。
+        有設起點、終點就先選片段，沒有就是整部"""
         if not self.need_file():
             return
+        if not self.check_ffmpeg():
+            return
         clip = self.clip_range()
-        if not clip:
-            messagebox.showinfo("先設定片段",
-                                "請先在想要的位置按「[ 起點」，再到結束位置按「終點 ]」。\n"
-                                "（快捷鍵：[ 和 ]，用 , . 可以一格一格移動，"
-                                "也可以直接在時間軸上拖曳 [ ]）")
-            return
-        ff = self.check_ffmpeg()
-        if not ff:
-            return
-        a, b = clip
         media = self.get_media()
         size = self.export_size(media)   # 算進畫面調整、框選
         subs = self.export_subs()
-        info = f"片段：{fmt_time(a)} → {fmt_time(b)}（長度 {fmt_time(b - a)}）"
-        formats = self.local_formats(media, False)
+        dur = self.prop("duration") or 0
+        dext = self.default_ext(media)
         extras = self.video_extras(subs) if media["video"] else []
-        dlg = ExportDialog(self.root, "匯出片段", size, ["fast", "precise", "gif"], formats,
-                           info=info, extras=extras, default_ext=self.default_ext(media))
+
+        # 片段
+        clip_tabs = []
+        if clip:
+            a, b = clip
+            info = ""   # 起訖時間已經寫在最上面的「範圍」
+            formats = self.local_formats(media, False)
+            cextras = extras
+
+            def build_clip(d, f):
+                return ExportPanel(d, f, size, ["fast", "precise", "gif"], formats, info,
+                                   cextras, dext)
+            clip_tabs = [("clip", "片段", True, "", build_clip)]
+            ctext = f"片段　{fmt_time(a)} → {fmt_time(b)}（長度 {fmt_time(b - a)}）"
+        else:
+            ctext = "片段（還沒設定：先按「[ 起點」再按「終點 ]」）"
+
+        # 整部
+        intro = "整部影片轉成其他格式（快速：格式相同時不重新壓縮，幾秒完成）。"
+
+        def build_local(d, f):
+            return ExportPanel(d, f, size, ["fast", "precise"], self.local_formats(media, True),
+                               intro, extras, dext)
+        whole_tabs, whole_tab = [("local", "本機轉檔", True, "", build_local)], "local"
+
+        ranges = [("whole", f"整部　{fmt_time(dur)}", True, whole_tabs, whole_tab)]
+        if self.mod("clip"):
+            ranges.insert(0, ("clip", ctext, bool(clip), clip_tabs, "clip"))
+        current = "clip" if clip and prefer != "whole" else "whole"
+        styled(self.export_btn, "btn_primary")     # 匯出視窗開著時亮起來
+        try:
+            dlg = ExportRangeDialog(self.root, "匯出", ranges, current)
+        finally:
+            if self.export_btn.winfo_exists():
+                styled(self.export_btn, "btn")
         self.root.focus_set()
         opt = dlg.result
         del dlg
         gc.collect()   # 在主程式清掉對話框，避免之後在背景清理時出錯
         if not opt:
             return
-        if opt["mode"] == "gif" and b - a > 30 and not messagebox.askyesno(
-                "片段很長", f"這段有 {b - a:.0f} 秒，做成 GIF 會很大也很慢。\n確定要繼續嗎？"):
+        if opt["range"] == "clip":
+            a, b = clip
+            if opt["mode"] == "gif" and b - a > 30 and not messagebox.askyesno(
+                    "片段很長", f"這段有 {b - a:.0f} 秒，做成 GIF 會很大也很慢。\n確定要繼續嗎？"):
+                return
+            self.run_local(opt, a, b, False, subs)
             return
-        self.run_local(opt, a, b, False, subs)
-
-    def export_whole(self):
-        """匯出整部：整部影片轉成其他格式"""
-        if not self.need_file():
-            return
-        ff = self.check_ffmpeg()
-        if not ff:
-            return
-        media = self.get_media()
-        size = self.export_size(media)   # 算進畫面調整、框選
-        subs = self.export_subs()
-        dur = self.prop("duration") or 0
-        dext = self.default_ext(media)
-        intro = "整部影片轉成其他格式（快速：格式相同時不重新壓縮，幾秒完成）。"
-        extras = self.video_extras(subs) if media["video"] else []
-        dlg = ExportDialog(self.root, "匯出整部", size, ["fast", "precise"],
-                           self.local_formats(media, True), info=intro, extras=extras,
-                           default_ext=dext)
-        self.root.focus_set()
-        opt = dlg.result
-        del dlg
-        gc.collect()
-        if opt:
+        if opt["tab"] == "local":
             self.run_local(opt, 0.0, dur, True, subs)
 
 
