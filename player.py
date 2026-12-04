@@ -42,8 +42,8 @@ except ImportError as err:
                          f"錯誤訊息：{err}")
     sys.exit(1)
 
-APP_VERSION = "1.1"
-CORE_BUILD = "93e1ccd86d08c655"      # 主程式的版本記號（打包時自動填），外掛要跟它一樣才會載入
+APP_VERSION = "1.2"
+CORE_BUILD = "4e1bcfc8b06a8f55"      # 主程式的版本記號（打包時自動填），外掛要跟它一樣才會載入
 
 # ---------- 讓程式找得到同資料夾的 libmpv-2.dll / ffmpeg.exe ----------
 # 打包成 .exe 後（frozen），程式所在位置要用 sys.executable 來找
@@ -171,8 +171,11 @@ CANVAS_ALIGNS = [(0, "不對齊"), (8, "8 的倍數"), (16, "16 的倍數"), (32
                  (64, "64 的倍數")]
 CANVAS_RATIOS = [("自由", None), ("16:9", (16, 9)), ("9:16", (9, 16)), ("3:2", (3, 2)),
                  ("2:3", (2, 3)), ("4:3", (4, 3)), ("3:4", (3, 4))]
+# 補邊方式：灰色，或把原畫面最外圈往外延伸再模糊（模糊強度 = 原畫面短邊的幾 %）
+CANVAS_FILLS = ["灰色", "邊緣延伸"]
+CANVAS_BLURS = [("弱", 0.015), ("中", 0.04), ("強", 0.08)]
 CANVAS_DEFAULT = {"top": 0, "bottom": 0, "left": 0, "right": 0, "gray": 128, "align": 0,
-                  "mask": False, "ratio": "自由", "out_dir": ""}
+                  "mask": False, "ratio": "自由", "fill": "灰色", "blur": "中", "out_dir": ""}
 CANVAS_MAX = 8192
 # mp4 可以直接放進去的聲音格式（其他格式改存 mkv，聲音才能原封不動）
 MP4_AUDIO = {"aac", "mp3", "ac3", "eac3", "opus", "flac", "alac"}
@@ -331,6 +334,8 @@ DEFAULT_SETTINGS = {
     "pl_clear_on_close": True,   # 關掉程式時清空播放清單
     "resume": True,              # 續播：開影片時從上次看到的地方接著播
     "timeline_preview": True,    # 滑鼠移到時間軸上時顯示那個時間的小圖
+    "mark_bubble": True,         # 時間軸的 ▼ 旁邊顯示書籤備註的小氣泡
+    "mark_bubble_chars": 8,      # 氣泡最多顯示幾個字（超過接「…」）
     "recent": [],                # 最近開啟：[{"path": 路徑, "title": 名稱}]，新的在前面
     "hotkeys": {},               # 自己改過的快捷鍵 {動作: [按鍵]}（沒改的用預設）
     "first_run_done": False,     # 第一次開啟時檢查配件
@@ -380,9 +385,9 @@ THEMES = {
                 pt="#8d9763", pts="#e9ecdc", ptt="#4f5630", tx="#35313a", mu="#8a8490",
                 so="#f0ecef"),
     # 深色風格：晚上看影片不刺眼
-    "深色風格": dict(bg="#18191c", card="#232428", bd="#36383e", ac="#e0a15c", acs="#433524",
+    "深色風格": dict(bg="#18191c", card="#26282d", bd="#60646e", ac="#e0a15c", acs="#433524",
                  pt="#6fa8dc", pts="#25313d", ptt="#a9cdef", tx="#e6e4e0", mu="#9a968e",
-                 so="#2f3136", dark=True),
+                 so="#4a4e58", dark=True),
 }
 DEFAULT_THEME = "原始風格"
 OLD_THEMES = {"深橄欖": "米白橄欖"}    # 拿掉的主題 → 換成哪一個
@@ -1069,6 +1074,11 @@ def load_settings():
         s["ui_size"] = "中"
     if not isinstance(s["ui_font"], str):
         s["ui_font"] = ""
+    s["mark_bubble"] = bool(s["mark_bubble"])
+    try:
+        s["mark_bubble_chars"] = max(2, min(30, int(s["mark_bubble_chars"])))
+    except (TypeError, ValueError):
+        s["mark_bubble_chars"] = 8
     s["canvas"] = canvas_clean(s["canvas"])
     files = s["canvas_files"] if isinstance(s["canvas_files"], dict) else {}
     s["canvas_files"] = {k: canvas_own_clean(v) for k, v in files.items() if isinstance(k, str)}
@@ -1493,6 +1503,41 @@ class Tooltip:
         self.win.withdraw()
 
 
+# ---------- 播放鍵圖示 ----------
+_PLAY_ICONS = {}
+
+
+def play_icon(paused, size):
+    """播放鍵上的 ▶（paused=True）或 ⏸，白色、畫在正方形正中間。
+    用字的話 ▶ ⏸ 會偏上或偏下（每種字型的基線不同），所以自己畫"""
+    key = (paused, size)
+    if key not in _PLAY_ICONS:
+        from PIL import Image, ImageDraw
+        n = size * 4
+        im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        white = (255, 255, 255, 255)
+        if paused:
+            # 三角形的重心在左邊 1/3，整個往右挪一點看起來才是置中
+            d.polygon([(n * 0.20, n * 0.08), (n * 0.20, n * 0.92), (n * 0.92, n * 0.50)],
+                      fill=white)
+        else:
+            r = n * 0.05
+            d.rounded_rectangle((n * 0.20, n * 0.10, n * 0.40, n * 0.90), r, fill=white)
+            d.rounded_rectangle((n * 0.60, n * 0.10, n * 0.80, n * 0.90), r, fill=white)
+        _PLAY_ICONS[key] = ctk.CTkImage(light_image=im, dark_image=im, size=(size, size))
+    return _PLAY_ICONS[key]
+
+
+def set_play_icon(btn, paused):
+    """播放鍵換成 ▶ / ⏸（大小跟著「播放鍵」字大小，換字大小時也會跟著變）"""
+    size = max(10, round(FONTS["play"].cget("size") * 0.8))
+    key = (paused, size)
+    if getattr(btn, "_icon", None) != key:
+        btn.configure(text="", image=play_icon(paused, size))
+        btn._icon = key
+
+
 # ---------- 介面小零件 ----------
 def ui_button(parent, text, command=None, kind="btn", width=0, height=32, on="card", font=None):
     b = ctk.CTkButton(parent, text=text, command=command, width=width or 28, height=height,
@@ -1902,6 +1947,10 @@ class Timeline(tk.Canvas):
         self.view_len = 0.0    # 0 = 顯示整部影片
         self.drag = None       # 正在拖曳的東西："seek"、"mark"、"a"、"b"、"sb"
         self.drag_mark = None
+        self.press_x = 0
+        self.bubbles = []      # 書籤氣泡：[(x0, y0, x1, y1, (書籤, 是不是章節), 標籤)]，照畫的順序
+        self.mark_tag = {}     # id(書籤) → 那個 ▼ 和氣泡共用的畫布標籤
+        self.raised = None     # 滑鼠指到、拉到最上面的那個書籤（id）
         self.sb_x0 = 0
         self.sb_s0 = 0.0
         self.tip = Tooltip(app.root)
@@ -1912,7 +1961,8 @@ class Timeline(tk.Canvas):
         self.bind("<B1-Motion>", self.on_drag)
         self.bind("<ButtonRelease-1>", self.on_release)
         self.bind("<Motion>", self.on_motion)
-        self.bind("<Leave>", lambda e: (self.tip.hide(), self.app.preview_hide()))
+        self.bind("<Leave>", lambda e: (self.tip.hide(), self.app.preview_hide(),
+                                        self.raise_mark(None)))
         self.bind("<MouseWheel>", self.on_wheel)
         self.bind("<Shift-MouseWheel>", self.on_shift_wheel)
 
@@ -1921,6 +1971,126 @@ class Timeline(tk.Canvas):
 
     def show_clip(self):
         return self.app.mod("clip")
+
+    def show_bubbles(self):
+        return self.show_marks() and bool(self.app.settings.get("mark_bubble", True))
+
+    def bubble_text(self, m):
+        """氣泡上的字：備註（太長截斷），沒寫備註就顯示時間"""
+        note = " ".join((m.get("note") or "").split())
+        if not note:
+            t = int(m["time"])
+            h, rem = divmod(t, 3600)
+            return f"{h}:{rem // 60:02d}:{rem % 60:02d}" if h else f"{rem // 60}:{rem % 60:02d}"
+        n = int(self.app.settings.get("mark_bubble_chars", 8))
+        return note if len(note) <= n else note[:n] + "…"
+
+    @staticmethod
+    def mark_colors(site):
+        """書籤（紅）/ 章節（藍）的顏色：主色、標籤底、標籤框、標籤字、陰影、亮線"""
+        main = C_SITE if site else C_STAR
+        card, dark = T["card"], T.get("dark")
+        if dark:
+            bg = _mix(main, card, 0.72)
+            return dict(main=main, bg=bg, line=_mix(main, card, 0.35),
+                        text=_mix(main, "#ffffff", 0.55), shadow=_mix(card, "#000000", 0.45),
+                        shine=_mix(bg, "#ffffff", 0.18))
+        bg = _mix(main, card, 0.86)
+        return dict(main=main, bg=bg, line=_mix(main, card, 0.5),
+                    text=_mix(main, "#000000", 0.42), shadow=_mix(bg, "#000000", 0.13),
+                    shine="#ffffff")
+
+    def fit_text(self, text, room):
+        """字放不下 room 寬就縮短加「…」；連一個字都放不下回傳空字串"""
+        font = FONTS["tk9"]
+        if font.measure(text) <= room:
+            return text
+        body = text.rstrip("…")
+        while body:
+            body = body[:-1]
+            if font.measure(body + "…") <= room:
+                return body + "…" if body else ""
+        return ""
+
+    def draw_bubble(self, mx, m, col, tag, left_x, right_x, full=False):
+        """▼ 旁邊的淡色小標籤（右邊放不下就放左邊）。
+        left_x / right_x：左右兩邊下一個書籤的位置，標籤只畫到那裡（full=True 時完整畫出）。
+        回傳標籤的範圍，沒畫（太擠）回傳 None"""
+        font = FONTS["tk9"]
+        text = self.bubble_text(m)
+        S = self.STAR_R / 7
+        pad, r = max(4, round(self.STAR_R * 0.7)), self.STAR_R
+        gap = r + 2
+        w = font.measure(text) + 2 * pad
+        y0, y1 = max(0, self.STAR_Y - r - 2), self.STAR_Y + r + 2
+        x0 = mx + gap
+        if x0 + w > self.winfo_width() - 3:
+            x0 = mx - gap - w
+            if not full and left_x is not None:      # 往左畫：只畫到左邊那個書籤的右邊
+                room = mx - gap - (left_x + gap) - 2 * pad
+                text = self.fit_text(text, room)
+                if not text:
+                    return None
+                w = font.measure(text) + 2 * pad
+                x0 = mx - gap - w
+        elif not full and right_x is not None:       # 往右畫：只畫到右邊那個書籤的左邊
+            room = right_x - gap - x0 - 2 * pad
+            text = self.fit_text(text, room)
+            if not text:
+                return None
+            w = font.measure(text) + 2 * pad
+        x1 = x0 + w
+        rr = max(3, round(5 * S))
+        sh = max(1, round(1.5 * S))
+        self.round_rect(x0 + 1, y0 + sh, x1 + 1, y1 + sh, rr, fill=col["shadow"], outline="",
+                        tags=(tag,))
+        self.round_rect(x0, y0, x1, y1, rr, fill=col["bg"], outline=col["line"], tags=(tag,))
+        self.create_line(x0 + rr, y0 + 1.5, x1 - rr, y0 + 1.5, fill=col["shine"],
+                         width=max(1, round(S)), tags=(tag,))
+        self.create_text(x0 + pad, (y0 + y1) / 2, text=text, anchor="w", fill=col["text"],
+                         font=font, tags=(tag,))
+        return x0, y0, x1, y1
+
+    def drop(self, cx, cy, col, tag):
+        """書籤記號：圓角水滴（像地圖定位點），尖端朝下指著時間點"""
+        r = self.STAR_R * 0.82
+        hy = cy - r * 0.15
+        tip = hy + r * 2.05
+        pts = []
+        for a in range(-38, 219, 12):
+            rad = math.radians(a)
+            pts += [cx + r * math.cos(rad), hy - r * math.sin(rad)]
+        pts += [cx, tip]
+        ring = T["card"]
+        self.create_polygon(pts, fill=col["main"], outline=ring,
+                            width=max(1, round(self.STAR_R / 5)), joinstyle="round",
+                            tags=(tag,))
+        d = r * 0.36
+        self.create_oval(cx - d, hy - d, cx + d, hy + d, fill=ring, outline="", tags=(tag,))
+        return tip
+
+    def raise_mark(self, mark):
+        """滑鼠指到的書籤：標籤完整展開、拉到最上面；移開就縮回去"""
+        key = id(mark[0]) if mark else None
+        if key == self.raised:
+            return
+        self.raised = key
+        if self.bubbles or key is None:
+            self.redraw()
+        else:
+            tag = self.mark_tag.get(key)
+            if tag:
+                self.tag_raise(tag)
+
+    def bubble_at(self, x, y):
+        """滑鼠指到哪個氣泡（最上面的優先）"""
+        hits = [b for b in self.bubbles if b[0] <= x <= b[2] and b[1] <= y <= b[3]]
+        if not hits:
+            return None
+        for b in hits:
+            if id(b[4][0]) == self.raised:
+                return b[4]
+        return hits[-1][4]
 
     def all_marks(self):
         """[(書籤, 是不是影片章節)]"""
@@ -2072,11 +2242,6 @@ class Timeline(tk.Canvas):
                x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
         return self.create_polygon(pts, smooth=True, **kw)
 
-    def star(self, cx, cy, r, **kw):
-        """書籤記號：倒三角形 ▼，尖端朝下指著時間點"""
-        pts = [cx - r, cy - r * 0.75, cx + r, cy - r * 0.75, cx, cy + r]
-        return self.create_polygon(pts, joinstyle="round", **kw)
-
     def redraw(self):
         self.delete("all")
         w = self.winfo_width()
@@ -2106,14 +2271,30 @@ class Timeline(tk.Canvas):
         if self.duration and self.show_clip():
             self.draw_clip(w)
         if self.duration and self.show_marks():
-            # 書籤：一條豎線從進度條往上穿出框外，尾端是 ▼（影片章節是藍色，先畫在下面）
-            for m, site in sorted(self.all_marks(), key=lambda x: not x[1]):
-                mx = self.x_of(m["time"])
-                if self.on_screen(mx):
-                    fill, line = (C_SITE, C_SITE_LINE) if site else (C_STAR, C_STAR_LINE)
-                    self.create_line(mx, self.STAR_Y + self.STAR_R, mx, t1,
-                                     fill=line, width=2)
-                    self.star(mx, self.STAR_Y, self.STAR_R, fill=fill, outline=line)
+            # 書籤：一條豎線從進度條往上穿出框外，尾端是 ▼（影片章節是藍色，先畫在下面）；
+            # 旁邊的氣泡寫備註，後面的書籤會蓋住前面的，滑鼠指到的拉到最上面
+            self.bubbles, self.mark_tag = [], {}
+            bubbles = self.show_bubbles()
+            shown = [(self.x_of(m["time"]), m, site) for m, site in self.all_marks()]
+            shown = [v for v in shown if self.on_screen(v[0])]
+            xs = sorted(v[0] for v in shown)
+            lw = max(1, round(self.STAR_R / 5))
+            for n, (mx, m, site) in enumerate(sorted(shown, key=lambda v: not v[2])):
+                col = self.mark_colors(site)
+                tag = f"mk{n}"
+                self.mark_tag[id(m)] = tag
+                self.create_line(mx, self.STAR_Y + self.STAR_R, mx, t1,
+                                 fill=col["main"], width=lw, tags=(tag,))
+                if bubbles:
+                    right = next((x for x in xs if x > mx + 0.5), None)
+                    left = next((x for x in reversed(xs) if x < mx - 0.5), None)
+                    box = self.draw_bubble(mx, m, col, tag, left, right,
+                                           full=(id(m) == self.raised))
+                    if box:
+                        self.bubbles.append((*box, (m, site), tag))
+                self.drop(mx, self.STAR_Y, col, tag)
+            if self.raised in self.mark_tag:
+                self.tag_raise(self.mark_tag[self.raised])
         if self.duration and self.show_clip():
             self.draw_clip_flags()
 
@@ -2236,6 +2417,11 @@ class Timeline(tk.Canvas):
         if y <= self.BOX_Y[0] + 1:
             flag, fd = self.flag_near(x) if self.show_clip() else (None, None)
             m = self.mark_near(x) if self.show_marks() else None
+            if self.bubbles:     # 氣泡上（▼ 本身優先，才不會被旁邊的氣泡搶走）
+                b = self.bubble_at(x, y)
+                if b and not (m and m[0] is not b[0] and
+                              abs(self.x_of(m[0]["time"]) - x) <= self.STAR_R):
+                    m = b
             if flag and m:   # 旗子跟書籤疊在一起：看滑鼠比較靠近哪個
                 if abs(self.x_of(m[0]["time"]) - x) < fd:
                     flag = None
@@ -2289,6 +2475,7 @@ class Timeline(tk.Canvas):
             self.app.preview_hide()
             return self.tip.hide()
         kind, mark = self.hit(e.x, e.y)
+        self.raise_mark(mark if kind == "mark" else None)
         if kind in ("a", "b") or (kind == "sb" and self.zoomed()):
             self.config(cursor="sb_h_double_arrow")
         else:
@@ -2330,7 +2517,7 @@ class Timeline(tk.Canvas):
         if kind in ("a", "b"):
             self.drag = kind
         elif kind == "mark":
-            self.drag, self.drag_mark = "mark", mark
+            self.drag, self.drag_mark, self.press_x = "mark", mark, e.x
         else:
             self.drag = "seek"
         self.on_drag(e)
@@ -2343,7 +2530,7 @@ class Timeline(tk.Canvas):
             L = self.view()[1]
             self.set_view(self.sb_s0 + (e.x - self.sb_x0) / (x1 - x0) * self.duration, L)
             return
-        if self.drag == "mark" and abs(self.x_of(self.drag_mark[0]["time"]) - e.x) > 9:
+        if self.drag == "mark" and abs(self.press_x - e.x) > 9:
             self.drag = "seek"  # 拖離書籤就當一般拖曳
         if self.drag in ("a", "b"):
             t = self.app.drag_clip(self.drag, self.t_of(e.x))
@@ -3201,6 +3388,11 @@ class SettingsDialog(Dialog):
         ui_button(bar, "清除續播紀錄", self.clear_resume).pack(side="right")
         self.switch(f, "timeline_preview", "時間軸預覽",
                     "滑鼠移到時間軸上，顯示那個時間的小圖（只有電腦裡的影片）")
+        self.switch(f, "mark_bubble", "時間軸顯示書籤備註",
+                    "▼ 旁邊掛一個小氣泡寫備註（沒寫備註的顯示時間）；"
+                    "疊在一起時，滑鼠指到的那個會跑到最上面")
+        self.slider(f, "mark_bubble_chars", "氣泡最多顯示幾個字", 2, 30, " 字",
+                    "超過的接「…」，滑鼠指到可以看完整備註")
 
     def clear_resume(self):
         self.app.clear_resume()
@@ -3525,8 +3717,10 @@ class HelpDialog(Dialog):
                        "・右上角的「跳到」可以輸入時間：18.30 = 18 分 30 秒，18.30.125 = 再加 125 毫秒。"),
             ("播放清單", "・滑鼠移到影片畫面最右邊，播放清單會滑出來；按「固定」就一直顯示。\n"
                        "・雙擊播放，長按可以選取（再點別部可以多選），拖曳可以排順序。\n"
-                       "・「保留」把整個清單存到收藏；「自動播放」播完接下一部；也可以選循環方式。\n"
-                       "・勾「隨機」：下一部、上一部、播完接下一部都照隨機順序（每部輪過一次才會重複）。\n"
+                       "・「保留」把整個清單存到收藏；「自動播放」播完接下一部。\n"
+                       "・「上一步、下一步」旁邊的選單選怎麼播：照順序或隨機、播完停或整個清單循環，"
+                       "或單部循環。隨機時下一部、上一部、播完接下一部都照隨機順序"
+                       "（每部輪過一次才會重複）。\n"
                        f"・{k('close')}：有下一部就關掉目前這部、改播下一部。\n"
                        "・設定 → 播放清單 可以選關掉程式時要不要清空。"),
             ("外觀", "・設定 → 外觀 可以換主題色、自己調五個顏色做「自訂主題」，"
@@ -3621,10 +3815,16 @@ def canvas_sides(d):
 
 
 def canvas_own_clean(d):
-    """某一支影片自己的數值：上下左右，加上這支自己的比例（舊紀錄沒有比例就不加，用共用的）"""
+    """某一支影片自己的數值：上下左右，加上這支自己的比例、補邊方式、模糊強度
+    （舊紀錄沒有的就不加，用共用的）"""
     out = canvas_sides(d)
-    if isinstance(d, dict) and d.get("ratio") in dict(CANVAS_RATIOS):
-        out["ratio"] = d["ratio"]
+    if isinstance(d, dict):
+        if d.get("ratio") in dict(CANVAS_RATIOS):
+            out["ratio"] = d["ratio"]
+        if d.get("fill") in CANVAS_FILLS:
+            out["fill"] = d["fill"]
+        if d.get("blur") in dict(CANVAS_BLURS):
+            out["blur"] = d["blur"]
     return out
 
 
@@ -3635,6 +3835,8 @@ def canvas_clean(d):
     out["align"] = d.get("align") if d.get("align") in dict(CANVAS_ALIGNS) else 0
     out["mask"] = bool(d.get("mask"))
     out["ratio"] = d.get("ratio") if d.get("ratio") in dict(CANVAS_RATIOS) else "自由"
+    out["fill"] = d.get("fill") if d.get("fill") in CANVAS_FILLS else "灰色"
+    out["blur"] = d.get("blur") if d.get("blur") in dict(CANVAS_BLURS) else "中"
     out["out_dir"] = d.get("out_dir") if isinstance(d.get("out_dir"), str) else ""
     return out
 
@@ -3717,10 +3919,25 @@ def canvas_plan(w, h, sides, align=0, ratio=None):
     return dict(s, w=W, h=H, notes=notes)
 
 
-def canvas_filter(plan, gray):
-    """FFmpeg 的補邊濾鏡：原畫面放在 (左, 上)，外面填灰色"""
+def canvas_sigma(w, h, blur):
+    """邊緣延伸的模糊程度（像素）：照原畫面短邊的比例，大小影片看起來一樣糊"""
+    return max(1.0, round(min(w, h) * dict(CANVAS_BLURS).get(blur, 0.04), 1))
+
+
+def canvas_filter(plan, gray, blur=None, inp="", out=""):
+    """FFmpeg 的補邊濾鏡：原畫面放在 (左, 上)，外面填灰色。
+    blur 有給（弱 / 中 / 強）= 邊緣延伸：原畫面最外圈的像素往外拉滿補邊區域，再高斯模糊，
+    最後把清楚的原畫面疊回去（原畫面本身不會被模糊到）。
+    inp / out：前後接的標籤（例如 "[a]"、"[v]"），放進更大的濾鏡串用"""
     g = f"{gray:02x}"
-    return f"pad={plan['w']}:{plan['h']}:{plan['left']}:{plan['top']}:color=0x{g}{g}{g}"
+    pad = f"pad={plan['w']}:{plan['h']}:{plan['left']}:{plan['top']}:color=0x{g}{g}{g}"
+    if not blur:
+        return f"{inp}{pad}{out}"
+    w, h = plan["w"] - plan["left"] - plan["right"], plan["h"] - plan["top"] - plan["bottom"]
+    smear = (f"fillborders=left={plan['left']}:right={plan['right']}:top={plan['top']}:"
+             f"bottom={plan['bottom']}:mode=smear")
+    return (f"{inp}split[cvo][cvp];[cvp]{pad},{smear},gblur=sigma={canvas_sigma(w, h, blur)}[cvb];"
+            f"[cvb][cvo]overlay={plan['left']}:{plan['top']}:format=auto{out}")
 
 
 def probe_media(path):
@@ -3781,17 +3998,16 @@ def canvas_video_args(info):
     return args
 
 
-def canvas_cmd(ff, src, out, mask_out, plan, gray, info):
+def canvas_cmd(ff, src, out, mask_out, plan, gray, info, blur=None):
     """擴展畫布的 FFmpeg 指令：原畫面不縮放、不裁切、不調色，只在外圍補灰色；
     聲音直接複製；每一格都照原樣保留（幀數、長度跟原片一樣）。
     mask_out：另外輸出黑白遮罩（白色 = 補出來的區域，黑色 = 原畫面）"""
-    pad = canvas_filter(plan, gray)
     if mask_out:
-        fc = (f"[0:v:0]split=2[a][b];[a]{pad}[v];"
+        fc = (f"[0:v:0]split=2[a][b];{canvas_filter(plan, gray, blur, '[a]', '[v]')};"
               f"[b]format=yuv420p,lutyuv=y=16:u=128:v=128,"
               f"pad={plan['w']}:{plan['h']}:{plan['left']}:{plan['top']}:color=white[m]")
     else:
-        fc = f"[0:v:0]{pad}[v]"
+        fc = canvas_filter(plan, gray, blur, "[0:v:0]", "[v]")
     cmd = [ff, "-i", src, "-filter_complex", fc, "-map", "[v]", "-map", "0:a?", "-c:a", "copy",
            "-sn", "-dn", "-map_metadata", "0", "-map_chapters", "0", "-fps_mode", "passthrough"]
     cmd += canvas_video_args(info)
@@ -3832,6 +4048,28 @@ def canvas_folder_files(folder):
     return out
 
 
+def extend_image(img, pad, radius):
+    """小預覽用的邊緣延伸（跟匯出的 FFmpeg 一樣的做法）：最外圈像素往外拉滿，
+    模糊之後再把清楚的原圖貼回去。pad = (左, 上, 右, 下)"""
+    from PIL import Image, ImageFilter
+    img = img.convert("RGB")
+    l, t, r, b = pad
+    w, h = img.size
+    out = Image.new("RGB", (w + l + r, h + t + b))
+    out.paste(img, (l, t))
+    if l:
+        out.paste(img.crop((0, 0, 1, h)).resize((l, h)), (0, t))
+    if r:
+        out.paste(img.crop((w - 1, 0, w, h)).resize((r, h)), (l + w, t))
+    if t:
+        out.paste(out.crop((0, t, out.width, t + 1)).resize((out.width, t)), (0, 0))
+    if b:
+        out.paste(out.crop((0, t + h - 1, out.width, t + h)).resize((out.width, b)), (0, t + h))
+    out = out.filter(ImageFilter.GaussianBlur(max(0.5, radius)))
+    out.paste(img, (l, t))
+    return out
+
+
 # ---------- 畫面調整、影音資訊、時間軸預覽 ----------
 class CanvasEditor(tk.Canvas):
     """擴展畫布的小預覽：灰色畫布上放原畫面的截圖。
@@ -3847,6 +4085,8 @@ class CanvasEditor(tk.Canvas):
         self.src = None            # 截圖（PIL）
         self.photo = None
         self._photo_key = None
+        self.ext_photo = None      # 邊緣延伸時整塊畫好的圖
+        self._ext_key = None
         self.drag = None
         self.geo = None            # (比例尺, 原畫面左上角 x, y)
         self.bind("<Configure>", lambda e: self.draw())
@@ -3890,9 +4130,28 @@ class CanvasEditor(tk.Canvas):
         self.geo = (sc, ix, iy)
         outer, img = self.boxes()
         g = self.dlg.app.settings["canvas"]["gray"]
-        self.create_rectangle(*outer, fill=f"#{g:02x}{g:02x}{g:02x}", outline=T["bd"])
         iw, ih = max(1, round(img[2] - img[0])), max(1, round(img[3] - img[1]))
-        if self.src is not None:
+        blur = self.dlg.blur_value()
+        extended = self.src is not None and blur and outer != img
+        if extended:
+            # 邊緣延伸：整塊（含原畫面）畫成一張圖
+            pad = [max(0, round(v)) for v in (img[0] - outer[0], img[1] - outer[1],
+                                               outer[2] - img[2], outer[3] - img[3])]
+            key = (iw, ih, *pad, id(self.src), blur)
+            if self._ext_key != key:
+                from PIL import ImageTk
+                self.ext_photo = ImageTk.PhotoImage(
+                    extend_image(self.src.resize((iw, ih)), pad,
+                                 canvas_sigma(w, h, blur) * sc), master=self)
+                self._ext_key = key
+            self.create_image(img[0] - pad[0], img[1] - pad[1], image=self.ext_photo,
+                              anchor="nw")
+            self.create_rectangle(*outer, outline=T["bd"])
+        else:
+            self.create_rectangle(*outer, fill=f"#{g:02x}{g:02x}{g:02x}", outline=T["bd"])
+        if extended:
+            pass                   # 原畫面已經在上面那張圖裡
+        elif self.src is not None:
             if self._photo_key != (iw, ih, id(self.src)):
                 from PIL import Image, ImageTk
                 self.photo = ImageTk.PhotoImage(self.src.resize((iw, ih), Image.BILINEAR),
@@ -3965,8 +4224,8 @@ class CanvasEditor(tk.Canvas):
 
 class CanvasStrip(tk.Frame):
     """擴展畫布視窗裡的縮圖列：第一格是正在播的影片，後面是選的資料夾裡的影片。
-    點一格就在上面的小預覽調整那支；有自己數值的標「自己的」，旁邊的「↺ 共用」可以改回共用"""
-    CW, IW, IH, H = 128, 116, 66, 112     # 每格寬、縮圖寬高、整列高（還沒乘縮放）
+    點一格就在上面的小預覽調整那支；縮圖下面的「共用 / 自己的」點一下就切換"""
+    CW, IW, IH, H = 128, 116, 66, 118     # 每格寬、縮圖寬高、整列高（還沒乘縮放）
 
     def __init__(self, parent, dlg):
         super().__init__(parent, bg=T["card"], bd=0, highlightthickness=0)
@@ -3983,6 +4242,7 @@ class CanvasStrip(tk.Frame):
         self.cv.configure(xscrollcommand=self.bar.set)
         self.cv.bind("<Button-1>", self.on_click)
         self.cv.bind("<Button-3>", self.on_right)
+        self.cv.bind("<Motion>", self.on_motion)
         self.cv.bind("<MouseWheel>", self.on_wheel)
         self.cv.bind("<Shift-MouseWheel>", self.on_wheel)
         self.cv.bind("<Configure>", lambda e: self.refresh())   # 寬度確定後也要捲到選中的那格
@@ -4059,14 +4319,16 @@ class CanvasStrip(tk.Frame):
             if skip:
                 cv.create_text(x0, ty, text="不處理（右鍵取消）", anchor="nw", fill="#e5484d",
                                font=FONTS["small"], tags=(f"c{i}",))
-            elif app.canvas_own(p):
-                cv.create_text(x0, ty, text="自己的", anchor="nw", fill=T["ac"],
-                               font=FONTS["small"], tags=(f"c{i}",))
-                cv.create_text(x0 + iw, ty, text="↺ 共用", anchor="ne", fill=T["pt"],
-                               font=FONTS["small"], tags=(f"r{i}",))
-            else:
-                cv.create_text(x0, ty, text="共用", anchor="nw", fill=T["mu"],
-                               font=FONTS["small"], tags=(f"c{i}",))
+            else:          # 可以點的小標：共用 ↔ 自己的
+                own = bool(app.canvas_own(p))
+                t = cv.create_text(x0 + 7 * k, ty + 2 * k, text="自己的" if own else "共用",
+                                   anchor="nw", fill="#ffffff" if own else T["tx"],
+                                   font=FONTS["ui"], tags=(f"t{i}",))
+                bx0, by0, bx1, by1 = cv.bbox(t)
+                r = cv.create_rectangle(bx0 - 6 * k, by0 - 2 * k, bx1 + 6 * k, by1 + 2 * k,
+                                        fill=T["ac"] if own else T["bg"],
+                                        outline=T["ac"] if own else T["bd"], tags=(f"t{i}",))
+                cv.tag_lower(r, t)
         total = len(items) * cw
         cv.configure(scrollregion=(0, 0, total, self.H * k))
         if total > cv.winfo_width() > 1:
@@ -4100,10 +4362,19 @@ class CanvasStrip(tk.Frame):
         i = int(x // (self.CW * self.k))
         if not 0 <= i < len(items):
             return
-        if f"r{i}" in tags:
-            self.dlg.clear_own(items[i])
+        if f"t{i}" in tags:
+            self.dlg.toggle_own(items[i])
         else:
             self.dlg.select(items[i])
+
+    def on_motion(self, e):
+        """滑鼠在「共用 / 自己的」上面時變成手指"""
+        x, y = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        hit = any(t.startswith("t") for it in self.cv.find_overlapping(x, y, x, y)
+                  for t in self.cv.gettags(it))
+        cur = "hand2" if hit else ""
+        if self.cv.cget("cursor") != cur:
+            self.cv.configure(cursor=cur)
 
     def on_right(self, e):
         """右鍵：這支打叉、不參與批量處理（再按一次取消）"""
@@ -4157,6 +4428,16 @@ class CanvasDialog(Dialog):
         ui_label(r, "比例", width=40, anchor="w").pack(side="left")
         self.ratio = Pill(r, [n for n, _ in CANVAS_RATIOS], c["ratio"], command=self.on_ratio)
         self.ratio.pack(side="left")
+        r = ui_frame(box)
+        r.pack(fill="x", pady=(0, 8))
+        ui_label(r, "補邊", width=40, anchor="w").pack(side="left")
+        self.fill = Pill(r, CANVAS_FILLS, c["fill"], command=self.on_fill)
+        self.fill.pack(side="left")
+        self.blur_row = ui_frame(r)
+        ui_label(self.blur_row, "模糊", kind="muted").pack(side="left", padx=(14, 6))
+        self.blur = Pill(self.blur_row, [n for n, _ in CANVAS_BLURS], c["blur"],
+                         command=self.on_blur)
+        self.blur.pack(side="left")
         grid = ui_frame(box)
         grid.pack(fill="x")
         self.entries = {}
@@ -4225,7 +4506,7 @@ class CanvasDialog(Dialog):
         self.batch_btn.pack(side="right", padx=(0, 8))
         self.batch_note = ui_label(box, "資料夾裡的影片排在右邊預覽下面。沒有自己數值的用「所有影片共用」"
                                         "（比例會照每支的大小各自補）；要個別調整就點那支的縮圖，"
-                                        "選「這支影片自己的」再拉（比例也可以各自選）。"
+                                        "點縮圖下面的「共用」切成「自己的」再拉（比例也可以各自選）。"
                                         "縮圖按右鍵打叉＝這支不處理。",
                                    kind="muted", font=FONTS["small"], anchor="w",
                                    justify="left", wraplength=W)
@@ -4324,10 +4605,44 @@ class CanvasDialog(Dialog):
     def ratio_value(self):
         return dict(CANVAS_RATIOS)[self.ratio_name()]
 
+    def fill_name(self):
+        """正在改的那組數值用的補邊方式（灰色 / 邊緣延伸）"""
+        f = self.target().get("fill")
+        return f if f in CANVAS_FILLS else self.app.settings["canvas"]["fill"]
+
+    def blur_name(self):
+        b = self.target().get("blur")
+        return b if b in dict(CANVAS_BLURS) else self.app.settings["canvas"]["blur"]
+
+    def blur_value(self):
+        """小預覽用：邊緣延伸時的模糊強度，灰色是 None"""
+        return self.blur_name() if self.fill_name() == "邊緣延伸" else None
+
+    def show_fill(self):
+        self.fill.set(self.fill_name())
+        self.blur.set(self.blur_name())
+        if self.fill_name() == "邊緣延伸":
+            self.blur_row.pack(side="left")
+        else:
+            self.blur_row.pack_forget()
+
+    def on_fill(self, v):
+        self.target()["fill"] = v      # 選「這支自己的」時只改這支
+        self.fill_changed()
+
+    def on_blur(self, v):
+        self.target()["blur"] = v
+        self.fill_changed()
+
+    def fill_changed(self):
+        self.show_fill()
+        self.app.canvas_changed()
+        self.editor.draw()
+
     def new_own(self):
-        """切成「這支自己的」時的起始值：照抄共用的上下左右和比例"""
+        """切成「這支自己的」時的起始值：照抄共用的上下左右、比例、補邊方式"""
         c = self.app.settings["canvas"]
-        return dict(canvas_sides(c), ratio=c["ratio"])
+        return dict(canvas_sides(c), ratio=c["ratio"], fill=c["fill"], blur=c["blur"])
 
     def target(self):
         """現在改的是哪一組數值：這支影片自己的，或所有影片共用的"""
@@ -4349,6 +4664,7 @@ class CanvasDialog(Dialog):
         own = app.canvas_own(p) if p else None
         self.scope.set(self.OWN if own else self.SHARED)
         self.ratio.set(self.ratio_name())
+        self.show_fill()
         if not p:
             note = "（還沒開影片）"
         elif self.is_playing(p):
@@ -4747,11 +5063,18 @@ class CanvasDialog(Dialog):
         self.refresh_list()
         self.strip.draw()
 
-    def clear_own(self, f):
+    def toggle_own(self, f):
+        """縮圖下面的小標：共用 → 自己的（從共用的數值開始）；自己的 → 回共用。
+        順便換成調整這支"""
         app = self.app
-        app.settings["canvas_files"].pop(app.canvas_key(f), None)
+        files = app.settings["canvas_files"]
+        key = app.canvas_key(f)
+        if key in files:
+            files.pop(key)
+        else:
+            files[key] = self.new_own()
         app.canvas_changed()
-        self.load()
+        self.select(f)
 
     def run_batch(self, pick=False):
         todo = self.batch_files()
@@ -4791,6 +5114,16 @@ class CanvasPart:
             return own["ratio"]
         return self.settings["canvas"]["ratio"]
 
+    def canvas_blur_for(self, path=None):
+        """這支的補邊方式：灰色 = None，邊緣延伸 = 模糊強度（弱 / 中 / 強）。
+        有自己的數值就用自己的設定，不然用共用的"""
+        c = self.settings["canvas"]
+        own = self.canvas_own(path) or {}
+        fill = own.get("fill") if own.get("fill") in CANVAS_FILLS else c["fill"]
+        if fill != "邊緣延伸":
+            return None
+        return own.get("blur") if own.get("blur") in dict(CANVAS_BLURS) else c["blur"]
+
     def canvas_plan_for(self, size, path=None):
         c = self.settings["canvas"]
         return canvas_plan(size[0], size[1], self.canvas_sides_for(path), c["align"],
@@ -4815,7 +5148,7 @@ class CanvasPart:
         elif rot == 270:
             t, r, b, l, W, H = l, t, r, b, H, W
         pad = canvas_filter(dict(top=t, bottom=b, left=l, right=r, w=W, h=H),
-                            self.settings["canvas"]["gray"])
+                            self.settings["canvas"]["gray"], self.canvas_blur_for())
         return f"lavfi=[{pad}]"
 
     def set_canvas_preview(self, on):
@@ -4897,8 +5230,8 @@ class CanvasPart:
         if not ff:
             return
         c = dict(self.settings["canvas"])
-        todo = [(p, self.canvas_sides_for(p), dict(CANVAS_RATIOS)[self.canvas_ratio_name(p)])
-                for p in paths]
+        todo = [(p, self.canvas_sides_for(p), dict(CANVAS_RATIOS)[self.canvas_ratio_name(p)],
+                 self.canvas_blur_for(p)) for p in paths]
         label = "擴展畫布"
         self.busy = True
         self.cancelled = False
@@ -4934,7 +5267,7 @@ class CanvasPart:
             start = time.time()
             done, skipped, failed = [], [], []
             try:
-                for i, (src, sides, ratio) in enumerate(todo):
+                for i, (src, sides, ratio, blur) in enumerate(todo):
                     if self.cancelled:
                         break
                     name = os.path.basename(src)
@@ -4950,8 +5283,8 @@ class CanvasPart:
                         continue
                     out, mask = canvas_outputs(src, info["audio"], c["mask"], out_dir)
                     self.job_out = out
-                    code, err = run_one(canvas_cmd(ff, src, out, mask, plan, c["gray"], info),
-                                        info["dur"], tag)
+                    code, err = run_one(canvas_cmd(ff, src, out, mask, plan, c["gray"], info,
+                                                   blur), info["dur"], tag)
                     if self.cancelled or code != 0:
                         self.remove_partial(out)
                         self.remove_partial(mask)
@@ -5314,6 +5647,9 @@ class CenterRow:
         self.frame.configure(height=1)
         self.left, self.center, self.right = mk(self.frame), mk(self.frame), mk(self.frame)
         self._anchor = None
+        self.squeeze = None      # (寬, 左邊寬, 右邊寬) → 有縮短東西就回傳 True
+        self.left_split = None   # 左邊分成幾小組（left 裡的框）：小組之間的空白照比例分
+        self.split_weights = None
         self.two_rows = False
         self._last = None
         for w in (self.frame, self.left, self.center, self.right):
@@ -5330,6 +5666,18 @@ class CenterRow:
         # 用 tk 本身的 bind：CTk 按鈕的 bind 只綁在裡面的畫布上，按鈕整個移動時收不到
         tk.Misc.bind(widget, "<Configure>", lambda e: self.arrange(), "+")
 
+    def split_parts(self):
+        """左邊有分小組時：[(框, 寬, 高)]（裡面沒東西的小組不算）"""
+        if not self.left_split:
+            return []
+        return [(w, w.winfo_reqwidth(), w.winfo_reqheight()) for w in self.left_split
+                if w.winfo_children()]
+
+    def set_left_split(self, frames):
+        self.left_split = list(frames)
+        for w in self.left_split:     # CTk 框的 bind 只綁在裡面的畫布上，要用 tk 本身的
+            tk.Misc.bind(w, "<Configure>", lambda e: self.arrange(), "+")
+
     def arrange(self):
         f = self.frame
         try:
@@ -5339,11 +5687,19 @@ class CenterRow:
         gap = self.GAP
         parts = [(w.winfo_reqwidth(), w.winfo_reqheight()) if w.winfo_children() else (0, 0)
                  for w in (self.left, self.center, self.right)]
+        split = self.split_parts()
+        if split:     # 左邊各小組自己排（place），寬度要自己加
+            parts[0] = (sum(w for _, w, _ in split) + gap * (len(split) - 1),
+                        max(h for _, _, h in split))
         (lw, lh), (cw, ch), (rw, rh) = parts
         row_h = max(lh, ch, rh, 1)
         if W <= 1:   # 還沒排好寬度：先把高度設好（外面量視窗大小時才正確）
             if int(f.cget("height")) < row_h:
                 f.configure(height=row_h)
+            return
+        if self.squeeze is not None and self.squeeze(W, lw, rw):
+            self._last = None
+            self.frame.after_idle(self.arrange)
             return
         off = cw / 2
         a = self.anchor
@@ -5369,7 +5725,22 @@ class CenterRow:
         else:   # 太窄：播放鍵那組換到第二行，放正中間
             self.center.place(relx=0.5, x=0, y=row_h + 6, anchor="n", height=ch)
             h = row_h + 6 + ch
-        self.left.place(relx=0, x=int(lx), y=0, anchor="nw", height=row_h)
+        if split:
+            # 左邊界到中間那組（兩行時是到右邊那組）之間：每段空白一樣長
+            end = x if not self.two_rows else rx - gap
+            end = max(end, lw)
+            free = max(0, end - sum(w for _, w, _ in split))
+            # 空白照比例分（split_weights；沒給就每段一樣長）
+            weights = self.split_weights or [1] * (len(split) + 1)
+            weights = list(weights[:len(split) + 1]) + [1] * (len(split) + 1 - len(weights))
+            unit = free / sum(weights)
+            self.left.place(relx=0, x=0, y=0, anchor="nw", width=int(end), height=row_h)
+            px = unit * weights[0]
+            for i, (part, w, _) in enumerate(split):
+                part.place(x=int(px), rely=0.5, anchor="w")
+                px += w + max(unit * weights[i + 1], gap)
+        else:
+            self.left.place(relx=0, x=int(lx), y=0, anchor="nw", height=row_h)
         self.right.place(relx=0, x=int(rx), y=0, anchor="nw", height=row_h)
         if int(f.cget("height")) != h:
             f.configure(height=h)
@@ -5405,6 +5776,10 @@ class FullscreenBar:
             self.bar.bind("<B1-Motion>", self.on_drag)
             self.bar.bind("<ButtonRelease-1>", self.on_release)
             self.bar.bind("<Configure>", lambda e: self.draw())
+            self.bar.bind("<Motion>", self.on_motion)
+            self.bar.bind("<Leave>", lambda e: self.tip.hide())
+            self.tip = Tooltip(self.win)
+        self.marks_at = []                       # [(x, 書籤, 是不是章節)]，滑鼠指到用
         # 一排三區：左邊時間、正中間播放鍵（上一部 / 往回 / 播放 / 往前 / 下一部）、右邊其他
         self.cols = CenterRow(card)
         self.cols.frame.pack(fill="x", padx=14, pady=(6 if self.bar else 10, 10))
@@ -5472,7 +5847,32 @@ class FullscreenBar:
         w = max(1, self.bar.winfo_width() - 2 * pad)
         return max(0.0, min(1.0, (x - pad) / w))
 
+    def mark_near(self, x):
+        """滑鼠附近的書籤標記（最近的那個）"""
+        r = 6 * self.app.S
+        near = [(abs(mx - x), m, site) for mx, m, site in self.marks_at if abs(mx - x) <= r]
+        return min(near, key=lambda n: n[0])[1:] if near else None
+
+    def on_motion(self, e):
+        hit = self.mark_near(e.x)
+        if hit is None:
+            self.tip.hide()
+            return
+        m, site = hit
+        head = "影片章節" if site else "書籤"
+        note = " ".join((m.get("note") or "").split())
+        h, rem = divmod(int(m["time"]), 3600)
+        at = f"{h}:{rem // 60:02d}:{rem % 60:02d}" if h else f"{rem // 60}:{rem % 60:02d}"
+        text = f"{head}  {at}" +("\n" + note if note else "")
+        self.tip.show(e.x_root, e.y_root, text)
+        self.tip.win.lift()
+
     def on_press(self, e):
+        hit = self.mark_near(e.x)
+        if hit is not None:             # 點標記＝跳到那個書籤
+            self.app.seek_to(hit[0]["time"])
+            self.draw(hit[0]["time"])
+            return
         self.dragging = True
         self.on_drag(e)
 
@@ -5485,6 +5885,8 @@ class FullscreenBar:
 
     def on_release(self, e):
         dur = self.app.prop("duration")
+        if not self.dragging:
+            return
         self.dragging = False
         if dur:
             self.app.seek_to(self.frac_at(e.x) * dur)
@@ -5501,10 +5903,23 @@ class FullscreenBar:
         pad, y, r = 8 * S, h / 2, 6 * S
         x1 = w - pad
         c.create_line(pad, y, x1, y, fill=T["bd"], width=max(2, int(4 * S)), capstyle="round")
+        self.marks_at = []
         if dur:
             x = pad + min(1.0, pos / dur) * (x1 - pad)
             c.create_line(pad, y, x, y, fill=T["ac"], width=max(2, int(4 * S)),
                           capstyle="round")
+            # 書籤：進度條上的圓角短棒（白邊；影片章節藍色，先畫在下面）
+            tl = self.app.timeline
+            if tl.show_marks():
+                core, ring, half = max(4, round(6 * S)), max(1, round(2 * S)), round(5 * S)
+                for m, site in sorted(tl.all_marks(), key=lambda n: not n[1]):
+                    mx = pad + min(1.0, max(0.0, m["time"] / dur)) * (x1 - pad)
+                    fill = C_SITE if site else C_STAR
+                    c.create_line(mx, y - half, mx, y + half, fill=T["card"],
+                                  width=core + 2 * ring, capstyle="round")
+                    c.create_line(mx, y - half, mx, y + half, fill=fill, width=core,
+                                  capstyle="round")
+                    self.marks_at.append((mx, m, site))
             c.create_oval(x - r, y - r, x + r, y + r, fill=T["ac"], outline=T["card"],
                           width=max(1, int(2 * S)))
 
@@ -5512,9 +5927,7 @@ class FullscreenBar:
     def refresh(self):
         app = self.app
         if self.play is not None:
-            text = "▶" if app.prop("pause") else "⏸"
-            if self.play.cget("text") != text:
-                self.play.configure(text=text)
+            set_play_icon(self.play, bool(app.prop("pause")))
         pos = app.cur_pos() or 0
         if self.time is not None:
             self.time.configure(text=f"{fmt_time(pos)} / {fmt_time(app.prop('duration'))}")
@@ -5590,6 +6003,17 @@ PLAYLIST_FILE = os.path.join(DATA_DIR, "playlist.json")
 FAVORITES_FILE = os.path.join(DATA_DIR, "favorites.json")
 THUMB_DIR = os.path.join(DATA_DIR, "thumbs")      # 清單用的小預覽圖
 LOOP_MODES = [("不循環", "none"), ("整個清單循環", "all"), ("單部循環", "one")]
+# 播放清單的「怎麼播」選單：(名稱, 循環方式, 隨機)。單部循環只重複同一部，隨機沒意義所以只有一個
+PLAY_MODES = [("照順序，播完停", "none", False), ("照順序，整個清單循環", "all", False),
+              ("單部循環", "one", False), ("隨機，播完停", "none", True),
+              ("隨機，整個清單循環", "all", True)]
+
+
+def play_mode_name(loop, shuffle):
+    for name, lp, sh in PLAY_MODES:
+        if lp == loop and (sh == bool(shuffle) or lp == "one"):
+            return name
+    return PLAY_MODES[0][0]
 UNDO_MAX = 30          # 上一步最多記幾步
 FAV_DEFAULT = "未分類"  # 收藏的預設分組（不能刪）
 
@@ -5764,21 +6188,22 @@ class PlaylistPanel:
         b2 = bar()
         self.undo_btn = small_btn(b2, "上一步", app.pl_undo, 62)
         self.redo_btn = small_btn(b2, "下一步", app.pl_redo, 62)
-        b3 = bar()
         pl = app.pl
+        # 怎麼播：順序 / 隨機 × 播完停 / 循環，加上單部循環
+        self.mode = ui_option(b2, [n for n, _, _ in PLAY_MODES],
+                              play_mode_name(pl["loop"], pl.get("shuffle", False)),
+                              lambda v: self.on_opts(), width=176)
+        self.mode.pack(side="left", padx=(6, 0))
+        self.mode.bind("<Enter>", lambda e: app.timeline.tip.show(
+            e.x_root, e.y_root, "隨機：每部輪過一次才會重複"), add="+")
+        self.mode.bind("<Leave>", lambda e: app.timeline.tip.hide(), add="+")
+        b3 = bar()
         self.lock = ui_check(b3, "鎖定", pl["lock"], command=self.on_opts)
         self.lock.pack(side="left", padx=(0, 10))
         self.auto = ui_check(b3, "自動播放", pl["auto"], command=self.on_opts)
         self.auto.pack(side="left", padx=(0, 10))
-        self.shuffle = ui_check(b3, "隨機", pl.get("shuffle", False), command=self.on_opts)
-        self.shuffle.pack(side="left", padx=(0, 10))
-        names = dict((v, n) for n, v in LOOP_MODES)
-        self.loop = ui_option(b3, [n for n, _ in LOOP_MODES], names.get(pl["loop"], "不循環"),
-                              lambda v: self.on_opts(), width=120)
-        self.loop.pack(side="left")
         for w, tip in ((self.lock, "打勾時，Alt+W 只跳到下一部，不會把目前這部從清單拿掉"),
-                       (self.auto, "播完自動播下一部"),
-                       (self.shuffle, "照隨機順序播（每部輪過一次才會重複）")):
+                       (self.auto, "播完自動播下一部")):
             w.bind("<Enter>", lambda e, t=tip: app.timeline.tip.show(e.x_root, e.y_root, t),
                    add="+")
             w.bind("<Leave>", lambda e: app.timeline.tip.hide(), add="+")
@@ -5834,8 +6259,7 @@ class PlaylistPanel:
         pl = self.app.pl
         pl["lock"] = bool(self.lock.get())
         pl["auto"] = bool(self.auto.get())
-        pl["loop"] = dict(LOOP_MODES)[self.loop.get()]
-        shuffle = bool(self.shuffle.get())
+        _, pl["loop"], shuffle = next(m for m in PLAY_MODES if m[0] == self.mode.get())
         if shuffle and not pl.get("shuffle"):
             self.app.pl_reshuffle()        # 剛打開隨機：重新洗一次順序
         pl["shuffle"] = shuffle
@@ -7688,7 +8112,7 @@ class OpenPart:
         self.timeline.set_ranges([])
         self.clock.configure(text=fmt_time(0))
         self.dur_label.configure(text=f"/ {fmt_time(0)}")
-        self.play_btn.configure(text="▶")
+        set_play_icon(self.play_btn, True)
         self.set_titles("")
         self.update_chips()
         self.update_media_controls()
@@ -10681,9 +11105,9 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
         self.zoom_label = self.label(tr, "×1.0", kind="accent", font=FONTS["mono_s"],
                                      anchor="sw")
         self.zoom_label.pack(side="left", padx=(10, 0), pady=(8, 0))
-        fs = self.button(tr, "⛶", lambda: self.toggle_fullscreen(True), width=30)
-        fs.configure(height=26)
-        fs.pack(side="left", padx=(10, 0), pady=(6, 0))
+        fs = self.button(tr, "⛶", lambda: self.toggle_fullscreen(True), "btn_primary",
+                         width=40, height=32, font=FONTS["seek"])
+        fs.pack(side="left", padx=(10, 0), pady=(4, 0))
         self.tip(fs, lambda: f"全螢幕（{self.kname('fullscreen')} 或雙擊畫面，Esc 離開）")
         # 第二行：跳到某個時間、時間軸縮放
         zr = self.frame(side)
@@ -10691,7 +11115,7 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
         self.label(zr, "⇥ 跳到", kind="muted", font=FONTS["head"]).pack(side="left",
                                                                      padx=(2, 6))
         self.jump_entry = self.w(ctk.CTkEntry(zr, width=128, height=32, corner_radius=10,
-                                              font=FONTS["mono"],
+                                              font=FONTS["ui"],
                                               placeholder_text="時.分.秒.毫秒"), "entry")
         self.jump_entry.pack(side="left", padx=(0, 5))
         self.jump_entry.bind("<Return>", lambda e: self.jump())
@@ -10738,13 +11162,15 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
         self.btn_area.bind("<Configure>", self.relayout)
         self.groups = []
 
-        # ---- 播放列（固定在時間軸下面）：左邊「開啟檔案 ▾」、正中間播放鍵、右邊速度和音量 ----
+        # ---- 播放列（固定在時間軸下面）：左邊「開啟檔案 ▾」、速度、音量，正中間播放鍵，
+        #      右邊清單（收藏、播放清單） ----
         pbar = self.w(ctk.CTkFrame(self.controls, corner_radius=14, border_width=1), "card",
                       on="bg")
         pbar.pack(fill="x", pady=(10, 0), before=self.btn_area)
         self.play_row = prow = CenterRow(pbar, paint=self.w, spread=True)
         prow.frame.pack(fill="x", padx=12, pady=8)
-        g = prow.left
+        # 左邊分兩小組（用 tk 的框：CTk 的框用 place 時會把位置再乘一次螢幕縮放）
+        self.vid_box = g = self.w(tk.Frame(prow.left, bd=0, highlightthickness=0), "tkcard")
         self.open_btn = self.button(g, "開啟檔案", self.open_file)
         self.tip(self.open_btn, lambda: f"選影片（{self.kname('open')}），也可以把影片拖進來")
         self.recent_btn = self.button(g, "▾", self.popup_recent, width=28)
@@ -10762,8 +11188,9 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
         self.back_btn = self.button(g, "⏪", lambda: self.seek(-self.seek_step), width=42,
                                     height=34, font=FONTS["seek"])
         self.back_btn.pack(side="left", padx=(0, 10))
-        self.play_btn = self.button(g, "▶", self.toggle_pause, "btn_primary", width=60,
+        self.play_btn = self.button(g, "", self.toggle_pause, "btn_primary", width=60,
                                     height=42, font=FONTS["play"])
+        set_play_icon(self.play_btn, True)
         self.play_btn.pack(side="left", padx=(0, 10))
         self.tip(self.play_btn, lambda: f"播放／暫停（{self.kname('pause')}）")
         prow.anchor = self.play_btn
@@ -10786,7 +11213,10 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
                  f"{self.kname('fwd_big')} 跳 10 倍）")
         self.update_step_buttons()
 
-        g = prow.right
+        # 速度、音量自己一組：跟開啟檔案、播放鍵之間的空白一樣長
+        self.sv_box = g = self.w(tk.Frame(prow.left, bd=0, highlightthickness=0), "tkcard")
+        prow.set_left_split([self.vid_box, self.sv_box])
+        prow.split_weights = [1, 0.85, 1.15]     # 速度、音量稍微靠左一點
         self.speed_box = self.option(g, [f"{v}x" for v in ("0.25", "0.5", "0.75", "1.0", "1.25",
                                                          "1.5", "2.0", "3.0")],
                                      "1.0x", self.on_speed, 74)
@@ -10799,14 +11229,17 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
                           "slider")
         self.vol.pack(side="left")
         # 點音量數字就是靜音（再點一次取消）
-        self.vol_label = self.label(g, "80%", font=FONTS["mono_b"], width=48, anchor="e",
+        self.vol_label = self.label(g, "80%", font=FONTS["mono_b"], width=44, anchor="w",
                                     cursor="hand2")
-        self.vol_label.pack(side="left")
+        self.vol_label.pack(side="left", padx=(6, 0))
         self.vol_label.bind("<Button-1>", lambda e: self.toggle_mute())
         self.tip(self.vol_label, lambda: f"點一下靜音，再點一下恢復（{self.kname('mute')} 也可以）")
 
-        # 功能卡片：清單卡放最前面，其他照順序
-        g = self.module_card("清單", "☰", "playlist", pinned=True)
+        # 播放列右邊：清單（設定裡關掉「清單」功能時整組藏起來）
+        self.pl_box = g = self.frame(prow.right)
+        self.pl_compact = False      # 視窗太窄：按鈕字縮短
+        self.pl_full_w = 0
+        prow.squeeze = self.squeeze_play_row
         self.fav_btn = self.button(g, "☆", self.fav_toggle, width=34)
         self.fav_btn.pack(side="left", padx=(0, 6))
         self.tip(self.fav_btn, lambda: "從收藏移除" if self.path and self.fav_find(self.path)
@@ -10815,6 +11248,7 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
         self.favlist_btn.pack(side="left", padx=(0, 6))
         self.pl_btn = self.button(g, "播放清單", self.pl_toggle_panel)
         self.pl_btn.pack(side="left")
+        self.update_video_parts()
 
         # 第二排以後：其他功能
 
@@ -10919,6 +11353,28 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
         for i, w in enumerate(shown):
             gap = 0 if i == len(shown) - 1 else 2 if w is self.open_btn else 8
             w.pack(side="left", padx=(0, gap))
+        if not hasattr(self, "pl_box"):
+            return       # 剛建立播放列，清單那組還沒做好
+        if self.mod("playlist"):
+            self.pl_box.pack(side="left")
+        else:
+            self.pl_box.pack_forget()
+
+    def squeeze_play_row(self, W, lw, rw):
+        """播放列太窄、左右兩組快碰在一起：清單按鈕的字縮短（收藏、清單）；
+        寬度夠了再變回來。有改字就回傳 True（會再排一次）"""
+        gap = int(24 * self.S)
+        if not self.pl_compact and rw > 1 and lw + rw + gap > W:
+            self.pl_full_w = rw
+            self.pl_compact = True
+        elif self.pl_compact and lw + self.pl_full_w + gap <= W:
+            self.pl_compact = False
+        else:
+            return False
+        short = self.pl_compact
+        self.favlist_btn.configure(text="收藏" if short else "收藏清單")
+        self.pl_btn.configure(text="清單" if short else "播放清單")
+        return True
 
     def update_clip_parts(self):
         """剪輯與截圖卡：剪輯關掉就藏起點、終點；截圖關掉就藏截圖那組；
@@ -11164,9 +11620,7 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
                 if self.timeline.drag is None:
                     self.timeline.set_position(pos)
                     self.show_time(pos)
-            text = "▶" if self.prop("pause") else "⏸"
-            if self.play_btn.cget("text") != text:
-                self.play_btn.configure(text=text)
+            set_play_icon(self.play_btn, bool(self.prop("pause")))
         if self.fs_bar is not None:
             self.fs_bar.tick()
         if self._tick_n % 4 == 0:

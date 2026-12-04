@@ -1,6 +1,6 @@
 ﻿; XuanFrame 安裝檔設定（用 Inno Setup 編譯）
 #define MyAppName "XuanFrame"
-#define MyAppVersion "1.1"
+#define MyAppVersion "1.2"
 #define MyAppExe "XuanFrame.exe"
 ; 打包前檢查：朋友的電腦什麼都沒裝，所以需要的配件一定要包進去，缺了就不產生安裝檔
 #if !FileExists(SourcePath + "dist\XuanFrame\XuanFrame.exe")
