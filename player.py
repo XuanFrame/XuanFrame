@@ -42,8 +42,8 @@ except ImportError as err:
                          f"錯誤訊息：{err}")
     sys.exit(1)
 
-APP_VERSION = "1.4"
-CORE_BUILD = "ac0c2c8be0b802db"      # 主程式的版本記號（打包時自動填），外掛要跟它一樣才會載入
+APP_VERSION = "1.5"
+CORE_BUILD = "80ed200ba12839a1"      # 主程式的版本記號（打包時自動填），外掛要跟它一樣才會載入
 
 # ---------- 讓程式找得到同資料夾的 libmpv-2.dll / ffmpeg.exe ----------
 # 打包成 .exe 後（frozen），程式所在位置要用 sys.executable 來找
@@ -357,6 +357,7 @@ DEFAULT_SETTINGS = {
     "volume": 80,
     "always_on_top": False,      # 視窗永遠在最上層（不會被其他程式、資料夾蓋住）
     "pl_clear_on_close": True,   # 關掉程式時清空播放清單
+    "pl_edge": True,             # 滑鼠移到畫面右邊時，自動滑出播放清單
     "resume": True,              # 續播：開影片時從上次看到的地方接著播
     "timeline_preview": True,    # 滑鼠移到時間軸上時顯示那個時間的小圖
     "mark_bubble": True,         # 時間軸的 ▼ 旁邊顯示書籤備註的小氣泡
@@ -872,6 +873,24 @@ def safe_filename(text, limit=80):
     return text[:limit] or "video"
 
 
+NAME_MAX = 255    # Windows：一個檔名最多幾個字（表情符號算 2 個字）
+
+
+def name_len(text):
+    """檔名的字數，照 Windows 的算法"""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def fit_name(stem, tail, limit=240):
+    """檔名 = 原檔名 + 後面加的字（時間、副檔名…）；太長時只縮短原檔名那段。
+    預設留一點空位給 (2) 和跟著影片走的字幕檔"""
+    if name_len(stem + tail) <= limit:
+        return stem + tail
+    while stem and name_len(stem + "…" + tail) > limit:
+        stem = stem[:-1]
+    return stem.rstrip(" .") + "…" + tail
+
+
 def unique_path(path):
     """檔名重複就自動加上 (2)、(3)…"""
     if not os.path.exists(path):
@@ -1027,6 +1046,8 @@ def gif_progress_args(maps, out_opts):
 
 # ---------- 錯誤訊息翻成白話 ----------
 ERROR_RULES = [
+    (r"檔名太長|File name too long|WinError 206", False,
+     "檔名或資料夾路徑太長，Windows 不能存檔。\n請把檔名改短一點，或換一個資料夾再試。"),
     (r"No space left|磁碟空間", False, "硬碟空間不夠。請清出一些空間再試。"),
 ]
 
@@ -1185,6 +1206,7 @@ def load_settings():
     if not isinstance(s["ui_font"], str):
         s["ui_font"] = ""
     s["mark_bubble"] = bool(s["mark_bubble"])
+    s["pl_edge"] = bool(s["pl_edge"])
     try:
         s["mark_bubble_chars"] = max(2, min(30, int(s["mark_bubble_chars"])))
     except (TypeError, ValueError):
@@ -1821,6 +1843,235 @@ def ui_menu(parent):
     return tk.Menu(parent, tearoff=False, font=FONTS["tk10"], bg=T["card"], fg=T["tx"],
                    activebackground=T["acs"], activeforeground=T["tx"], bd=1,
                    relief="solid", disabledforeground=T["mu"])
+
+
+def monitor_area(x, y):
+    """(x, y) 所在螢幕可以用的範圍（扣掉工作列）：(左, 上, 右, 下)；問不到就回傳 None"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Info(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+        u = ctypes.WinDLL("user32")      # 自己開一份，不影響別處的 windll 設定
+        u.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        u.MonitorFromPoint.restype = ctypes.c_void_p
+        u.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(Info)]
+        info = Info(cbSize=ctypes.sizeof(Info))
+        if not u.GetMonitorInfoW(u.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2),
+                                 ctypes.byref(info)):
+            return None
+        r = info.rcWork
+        return r.left, r.top, r.right, r.bottom
+    except Exception:
+        return None
+
+
+class PopupList:
+    """自己畫的下拉選單：內建選單收不到右鍵，要用右鍵的地方用這個。
+    make()：回傳每一列 {"text", "cmd"（沒有 = 灰字）, "remove"（右鍵「移除」要做的事）}，None = 分隔線
+    點外面、按 Esc、切到別的程式就關掉"""
+
+    def __init__(self, root, anchor, make, scale=1.0):
+        self.root, self.anchor, self.make = root, anchor, make
+        S = self.S = scale
+        self.pad, self.row_h, self.sep_h = int(14 * S), int(28 * S), int(9 * S)
+        self.font = tkfont.Font(root=root, font=FONTS["tk10"])
+        self.row_h = max(self.row_h, self.font.metrics("linespace") + int(8 * S))
+        self.menu_open = False       # 右鍵的小選單開著
+        self.focused = False         # 拿到過焦點（之後失去焦點才要關掉）
+        self.hot = None              # 滑鼠指到第幾列
+        self.rows = []               # [(上, 下, 項目)]
+        self.win = win = tk.Toplevel(root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.transient(root)
+        win.configure(bg=T["bd"])
+        self.cv = tk.Canvas(win, bg=T["card"], highlightthickness=0, bd=0)
+        self.cv.pack(fill="both", expand=True, padx=1, pady=1)
+        self.cv.bind("<Motion>", self.on_motion)
+        self.cv.bind("<Leave>", lambda e: self.set_hot(None))
+        self.cv.bind("<ButtonRelease-1>", self.on_click)
+        self.cv.bind("<ButtonRelease-3>", self.on_right)
+        self.cv.bind("<MouseWheel>", self.on_wheel)
+        win.bind("<ButtonPress>", self.on_press)
+        win.bind("<Key>", self.on_key)
+        win.bind("<FocusIn>", lambda e: setattr(self, "focused", True))
+        win.bind("<FocusOut>", lambda e: win.after(30, self.check_focus))
+        self.fill()
+        win.deiconify()
+        win.lift()
+        win.focus_force()
+        self.grab()
+        self.home = (root.winfo_rootx(), root.winfo_rooty())
+        self.watch()
+
+    def alive(self):
+        try:
+            return bool(self.win.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def grab(self):
+        """點程式裡的其他地方時，先收到這裡來（關掉選單）"""
+        try:
+            self.win.grab_set()
+        except tk.TclError:
+            pass
+
+    def close(self):
+        if self.alive():
+            self.win.grab_release()
+            self.win.destroy()
+
+    def watch(self):
+        """主視窗移動、縮小或按鈕不見了：關掉"""
+        if not self.alive():
+            return
+        try:
+            ok = self.root.state() != "iconic" and self.anchor.winfo_ismapped() and \
+                (self.root.winfo_rootx(), self.root.winfo_rooty()) == self.home
+        except tk.TclError:
+            ok = False
+        if not ok and not self.menu_open:
+            self.close()
+            return
+        self.win.after(200, self.watch)
+
+    def check_focus(self):
+        if not self.alive() or self.menu_open or not self.focused:
+            return
+        # 只有整個程式失去焦點（切到別的程式）才關。焦點回到主視窗不算：
+        # 主畫面的按鈕按完都會把焦點還給主視窗，點主畫面則由 on_press 處理
+        try:
+            if self.win.focus_displayof() is None:
+                self.close()
+        except KeyError:
+            pass                    # 焦點在 tkinter 不認得的元件（內建選單等），還是自己的程式
+        except tk.TclError:
+            self.close()
+
+    # ----- 內容 -----
+    def fill(self):
+        """重畫全部的列，照內容決定大小和位置（下面放不下就往上開）"""
+        items, S, cv = self.make(), self.S, self.cv
+        self.hot = None
+        self.rows = []
+        cv.delete("all")
+        y = pad = int(4 * S)
+        w = max([self.font.measure(it["text"]) for it in items if it] + [int(120 * S)])
+        a = self.anchor
+        ax, ay, ah = a.winfo_rootx(), a.winfo_rooty(), a.winfo_height()
+        left, top, right, bottom = monitor_area(ax, ay) or (
+            0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight())
+        w = min(w + self.pad * 2, right - left - 8)
+        for it in items:
+            if it is None:
+                cv.create_line(self.pad // 2, y + self.sep_h // 2, w - self.pad // 2,
+                               y + self.sep_h // 2, fill=T["bd"])
+                y += self.sep_h
+                continue
+            n = len(self.rows)
+            cv.create_rectangle(0, y, w, y + self.row_h, width=0, fill=T["card"], tags=f"r{n}")
+            cv.create_text(self.pad, y + self.row_h // 2, text=it["text"], anchor="w",
+                           font=self.font, fill=T["tx"] if it.get("cmd") else T["mu"])
+            self.rows.append((y, y + self.row_h, it))
+            y += self.row_h
+        full = y + pad
+        below, above = bottom - (ay + ah + 2), ay - 2 - top
+        down = full + 2 <= below or below >= above
+        h = min(full, (below if down else above) - 2)      # 太長：滾輪捲動
+        cv.configure(width=w, height=h, scrollregion=(0, 0, w, full))
+        self.can_scroll = h < full
+        x = max(left, min(ax, right - w - 2))
+        self.win.geometry(f"{w + 2}x{h + 2}+{x}+{ay + ah + 2 if down else ay - 2 - h - 2}")
+
+    def row_at(self, e):
+        """滑鼠在第幾列（不在選單裡、分隔線 = None）"""
+        if not (0 <= e.x < self.cv.winfo_width() and 0 <= e.y < self.cv.winfo_height()):
+            return None
+        y = self.cv.canvasy(e.y)
+        return next((i for i, (a, b, _) in enumerate(self.rows) if a <= y < b), None)
+
+    def set_hot(self, i):
+        if i is not None and not (self.rows[i][2].get("cmd") or self.rows[i][2].get("remove")):
+            i = None
+        if i == self.hot:
+            return
+        if self.hot is not None:
+            self.cv.itemconfigure(f"r{self.hot}", fill=T["card"])
+        if i is not None:
+            self.cv.itemconfigure(f"r{i}", fill=T["acs"])
+        self.hot = i
+
+    # ----- 滑鼠、鍵盤 -----
+    def on_motion(self, e):
+        self.set_hot(self.row_at(e))
+
+    def on_wheel(self, e):
+        if self.can_scroll:
+            self.cv.yview_scroll(-1 if e.delta > 0 else 1, "units")
+            self.set_hot(self.row_at(e))
+
+    def on_press(self, e):
+        x, y = e.x_root - self.win.winfo_rootx(), e.y_root - self.win.winfo_rooty()
+        if not (0 <= x < self.win.winfo_width() and 0 <= y < self.win.winfo_height()):
+            self.close()
+
+    def on_click(self, e):
+        i = self.row_at(e)
+        if i is not None:
+            self.run(i)
+
+    def run(self, i):
+        cmd = self.rows[i][2].get("cmd")
+        if cmd:
+            self.close()
+            self.root.after(10, cmd)
+
+    def on_right(self, e):
+        i = self.row_at(e)
+        remove = self.rows[i][2].get("remove") if i is not None else None
+        if not remove:
+            return
+        self.set_hot(i)
+
+        def do():
+            remove()
+            if self.alive():
+                self.fill()          # 留在選單裡，看得到那一列不見了
+
+        m = ui_menu(self.win)
+        m.add_command(label="移除（不會刪掉檔案）", command=do)
+        self.menu_open = True
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+            self.win.after(50, self.after_menu)
+
+    def after_menu(self):
+        self.menu_open = False
+        if self.alive():
+            self.grab()
+            self.check_focus()
+
+    def on_key(self, e):
+        if e.keysym == "Escape":
+            self.close()
+        elif e.keysym in ("Up", "Down"):
+            usable = [i for i, r in enumerate(self.rows) if r[2].get("cmd")]
+            if usable:
+                step = 1 if e.keysym == "Down" else -1
+                n = usable.index(self.hot) + step if self.hot in usable else \
+                    (0 if step > 0 else -1)
+                self.set_hot(usable[n % len(usable)])
+        elif e.keysym in ("Return", "space") and self.hot is not None:
+            self.run(self.hot)
+        return "break"
 
 
 class Pill(tk.Canvas):
@@ -3683,6 +3934,8 @@ class SettingsDialog(Dialog):
 
     # ----- 播放清單 -----
     def build_playlist(self, f):
+        self.switch(f, "pl_edge", "滑鼠移到畫面右邊時，自動滑出播放清單",
+                    "關掉的話，要按「播放清單」按鈕才會打開")
         self.switch(f, "pl_clear_on_close", "關掉程式時清空播放清單",
                     "想留下來的清單，可以先在播放清單按「保留」存到收藏")
 
@@ -4136,6 +4389,7 @@ class HelpDialog(Dialog):
                        f"放大後按住左鍵拖曳可以移動畫面，{k('vzoom_reset')} 回到原本大小。\n"
                        "・右上角的「跳到」可以輸入時間：18.30 = 18 分 30 秒，18.30.125 = 再加 125 毫秒。"),
             ("播放清單", "・滑鼠移到影片畫面最右邊，播放清單會滑出來；按「固定」就一直顯示。\n"
+                       "・不想要自動滑出來：設定 → 播放清單 可以關掉，改按「播放清單」按鈕打開。\n"
                        "・雙擊播放，長按可以選取（再點別部可以多選），拖曳可以排順序。\n"
                        "・「保留」把整個清單存到收藏；「自動播放」播完接下一部。\n"
                        "・「上一步、下一步」旁邊的選單選怎麼播：照順序或隨機、播完停或整個清單循環，"
@@ -4175,6 +4429,9 @@ class HelpDialog(Dialog):
             (sub_title, f"・{k('sub_toggle')} 開關字幕，「選擇字幕」可以換語言或載入字幕檔。\n"
                          "・載入過的字幕檔會記住，下次開同一部自動載入；影片旁邊檔名用影片名開頭的字幕檔"
                          "（例如 電影.srt、電影.中文.srt）也會自動載入。\n"
+                         "・字幕檔可以直接拖進播放畫面載入。\n"
+                         "・載錯了：按「選擇字幕」，在載入的字幕上按右鍵 →「移除」，以後開這部也不會再載入"
+                         "（不會刪掉電腦裡的檔案，要用可以再載入）。\n"
                          "・設定 → 字幕 可以調位置（0 最上、100 最下）、在影片下方留空放字幕，"
                          "還有字幕背景方塊、字型、顏色、外框（有預覽）。\n"
                          f"・字幕跟畫面對不上時，按 {k('sub_earlier')} / {k('sub_later')} 提早 / 延後 0.1 秒。\n"
@@ -4455,7 +4712,9 @@ def canvas_outputs(src, audio, mask, out_dir=""):
     if out_dir:
         base = os.path.join(out_dir, os.path.basename(base))
     ext = ".mp4" if all(a in MP4_AUDIO for a in audio) else ".mkv"
-    return unique_path(base + "_pad" + ext), (unique_path(base + "_mask.mp4") if mask else None)
+    folder, stem = os.path.split(base)
+    return (unique_path(os.path.join(folder, fit_name(stem, "_pad" + ext))),
+            unique_path(os.path.join(folder, fit_name(stem, "_mask.mp4"))) if mask else None)
 
 
 def canvas_folder_files(folder):
@@ -9030,35 +9289,41 @@ class PlayPart:
         return sid if ok else None
 
     def popup_sub_menu(self):
-        self.sub_menu.destroy()
-        self.sub_menu = ui_menu(self.root)   # 每次重建，顏色才會跟著主題
-        self.build_sub_menu()
-        b = self.sub_btn
-        self.sub_menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 2)
+        if self.sub_menu is not None:
+            self.sub_menu.close()
 
-    def build_sub_menu(self):
-        m = self.sub_menu
-        m.delete(0, "end")
+        def show():
+            self.sub_menu = PopupList(self.root, self.sub_btn, self.sub_menu_items, self.S)
+        # 等按鈕做完（它最後會把焦點還給主視窗）再打開，選單才拿得到鍵盤（Esc、上下鍵）
+        self.root.after(20, show)
+
+    def sub_menu_items(self):
+        """「選擇字幕」選單的每一列（載入的字幕檔可以按右鍵移除）"""
         if not self.path:
-            m.add_command(label="（請先開啟影片）", state="disabled")
-            return
+            return [{"text": "（請先開啟影片）"}]
         cur = self.current_sub_id()
-        m.add_command(label=("● " if cur is None else "　 ") + "關閉字幕",
-                      command=lambda: self.set_sub_off())
+        rows = [{"text": ("● " if cur is None else "　 ") + "關閉字幕", "cmd": self.set_sub_off}]
         entries = self.sub_entries()
+        files = {t.get("id"): f for t, f in self.file_sub_tracks()}
         if entries:
-            m.add_separator()
+            rows.append(None)
         for e in entries:
             on = e["kind"] == "track" and e["id"] == cur
-            m.add_command(label=("● " if on else "　 ") + e["label"],
-                          command=lambda e=e: self.select_sub(e))
+            row = {"text": ("● " if on else "　 ") + e["label"],
+                   "cmd": lambda e=e: self.select_sub(e)}
+            f = files.get(e["id"]) if e["kind"] == "track" else None
+            if f:
+                row["remove"] = lambda f=f: self.remove_sub_file(f)
+            rows.append(row)
         if not entries:
-            m.add_command(label="（這部影片沒有字幕）", state="disabled")
-        m.add_separator()
-        m.add_command(label="載入字幕檔…", command=self.load_sub_file)
-        m.add_command(label="匯出字幕…", command=self.export_subtitles)
+            rows.append({"text": "（這部影片沒有字幕）"})
+        rows += [None, {"text": "載入字幕檔…（也可以直接拖進畫面）", "cmd": self.load_sub_file},
+                 {"text": "匯出字幕…", "cmd": self.export_subtitles}]
         delay = self.prop("sub_delay") or 0
-        m.add_command(label=f"字幕時間：{delay:+.1f} 秒（Z 提早 / X 延後）", state="disabled")
+        rows.append({"text": f"字幕時間：{delay:+.1f} 秒（Z 提早 / X 延後）"})
+        if files:
+            rows.append({"text": "載入的字幕按右鍵可以移除"})
+        return rows
 
     def select_sub(self, e, quiet=False):
         if e["kind"] == "track":
@@ -9230,14 +9495,51 @@ class PlayPart:
             return
         self.settings["last_sub_dir"] = os.path.dirname(os.path.abspath(f))
         self.save_settings()
-        try:
-            self.mpv.command("sub-add", f, "select")
+        self.add_sub_files([f])
+
+    def add_sub_files(self, files, note=""):
+        """載入字幕檔並記住；好幾個就全部載入，顯示最後一個"""
+        done, bad = [], 0
+        for f in files:
+            f = os.path.abspath(f)
+            # 已經載入過的先拿掉再放，清單裡才不會出現兩條一樣的
+            try:
+                self.drop_sub_tracks([f])
+                self.mpv.command("sub-add", f, "select")
+            except Exception:
+                bad += 1
+                continue
             self.sub_choice = None
-            self.status.config(text=f"已載入字幕：{os.path.basename(f)}（下次開這部影片會自動載入）")
-        except Exception:
-            self.status.config(text="字幕檔讀不了，請確認格式")
+            self.remember_sub(f)
+            done.append(os.path.basename(f))
+        if not done:
+            self.status.config(text="字幕檔讀不了，請確認格式" + note)
             return
-        self.remember_sub(os.path.abspath(f))
+        text = f"已載入字幕：{done[-1]}" if len(done) == 1 else \
+            f"已載入 {len(done)} 個字幕，顯示：{done[-1]}"
+        if bad:
+            text += f"（{bad} 個讀不了）"
+        elif self.local_video():
+            text += "（下次開這部影片會自動載入）"
+        self.status.config(text=text + note)
+
+    def drop_subs(self, files, note=""):
+        """拖進來的字幕檔：放到目前這部影片；影片還在開就等它開好"""
+        if not self.mod("subtitle"):
+            self.status.config(text="字幕功能關掉了（設定 → 功能與卡片 可以打開）" + note)
+        elif not self.path:
+            self.status.config(text="請先開啟影片，再把字幕檔拖進來")
+        elif self.loaded:
+            self.add_sub_files(files, note)
+        else:
+            self.pending_subs = (self.key, files)
+
+    def load_pending_subs(self):
+        """影片開好了：載入剛才一起拖進來的字幕"""
+        key, files = self.pending_subs or (None, None)
+        self.pending_subs = None
+        if files and key == self.key:
+            self.add_sub_files(files)
 
     # ================= 字幕記憶：載入過的字幕檔、影片旁邊的字幕檔 =================
     def load_sub_memory(self):
@@ -9264,12 +9566,73 @@ class PlayPart:
                  and os.path.normcase(f) != same] + [path]
         self.sub_memory[self.key] = {"files": files[-10:],
                                      "pick": path if pick else rec.get("pick"),
+                                     "off": [f for f in self.removed_subs()   # 又載入了：不再略過
+                                             if os.path.normcase(f) != same],
                                      "t": int(time.time())}
+        self.trim_sub_memory()
+        self.save_sub_memory()
+
+    def trim_sub_memory(self):
         if len(self.sub_memory) > SUBS_MAX:
             for k in sorted(self.sub_memory, key=lambda k: self.sub_memory[k].get("t", 0))[
                     :len(self.sub_memory) - SUBS_MAX]:
                 self.sub_memory.pop(k, None)
-        self.save_sub_memory()
+
+    def removed_subs(self):
+        """這部影片移除過的字幕檔（影片旁邊的也不要再自動載入）"""
+        off = (self.sub_memory.get(self.key) or {}).get("off")
+        return [f for f in off if isinstance(f, str)] if isinstance(off, list) else []
+
+    def file_sub_tracks(self):
+        """可以移除的字幕 [(軌道, 檔案)]：自己載入的、影片旁邊的字幕檔（影片裡面的不算）"""
+        out = []
+        for t in self.prop("track_list") or []:
+            ext = str(t.get("external-filename") or "")
+            if t.get("type") != "sub" or not t.get("external") or not ext \
+                    or is_stream(ext) or self.is_extra_track(t):
+                continue
+            out.append((t, os.path.abspath(ext)))
+        return out
+
+    def drop_sub_tracks(self, paths):
+        """從播放器拿掉這些字幕檔的軌道（同一個檔載入兩次就兩條都拿掉）"""
+        keys = {os.path.normcase(os.path.abspath(f)) for f in paths}
+        for t in list(self.prop("track_list") or []):
+            ext = str(t.get("external-filename") or "")
+            if t.get("type") != "sub" or not t.get("external") or not ext or is_stream(ext) \
+                    or os.path.normcase(os.path.abspath(ext)) not in keys:
+                continue
+            self.mpv.command("sub-remove", t.get("id"))
+            # 之後載入的字幕可能用到同一個編號：清掉舊編號的紀錄
+            self.sub_cue_cache.pop((self.key, f"t{t.get('id')}"), None)
+            if self.last_sub_id == t.get("id"):
+                self.last_sub_id = None
+
+    def remove_sub_file(self, path):
+        """移除載入的字幕：只從程式裡拿掉、以後不自動載入，不會刪掉硬碟上的檔案"""
+        try:
+            self.drop_sub_tracks([path])
+        except Exception:
+            self.status.config(text="字幕移除失敗")
+            return
+        self.sub_choice = None
+        if self.local_video():
+            same = os.path.normcase(path)
+            rec = self.sub_memory.get(self.key) or {}
+            pick = rec.get("pick")
+            if isinstance(pick, str) and os.path.normcase(pick) == same:
+                pick = None
+            self.sub_memory[self.key] = {
+                "files": [f for f in rec.get("files", []) if isinstance(f, str)
+                          and os.path.normcase(f) != same],
+                "pick": pick,
+                "off": [f for f in self.removed_subs() if os.path.normcase(f) != same] + [path],
+                "t": int(time.time())}
+            self.trim_sub_memory()
+            self.save_sub_memory()
+        if self.sub_win is not None and self.sub_win.alive():
+            self.sub_win.refresh(force=True)
+        self.status.config(text=f"已移除字幕：{os.path.basename(path)}（檔案還在，要用可以再載入）")
 
     def set_sub_pick(self, sid):
         """從選單換字幕：字幕檔就記住，換成影片裡的字幕就不再指定字幕檔"""
@@ -9300,7 +9663,8 @@ class PlayPart:
             if ext not in AUTO_SUB_EXTS or not (stem == base or stem.startswith(base + ".")):
                 continue
             out.append(os.path.join(folder, n))
-        return out
+        off = {os.path.normcase(os.path.abspath(f)) for f in self.removed_subs()}
+        return [f for f in out if os.path.normcase(os.path.abspath(f)) not in off]
 
     def sub_track_files(self):
         """已經載入的字幕檔：{正規化的路徑: 軌道}"""
@@ -9315,6 +9679,12 @@ class PlayPart:
         """開本機影片時：載入記住的字幕檔、影片旁邊的字幕檔（已經載入的不重複）"""
         if not self.local_video():
             return
+        off = self.removed_subs()
+        if off:      # 播放器自己載入了移除過的字幕（跟影片同檔名）：拿掉
+            try:
+                self.drop_sub_tracks(off)
+            except Exception:
+                pass
         have = set(self.sub_track_files())
         for f in self.bound_sub_files():
             k = os.path.normcase(os.path.abspath(f))
@@ -10155,7 +10525,7 @@ class MarksPart:
             return
         s = self.settings
         ext = ".jpg" if s["screenshot_format"] == "jpg" else ".png"
-        name = f"{self.display_name()}_{fmt_time(self.prop('time_pos'), True)}{ext}"
+        name = fit_name(self.display_name(), f"_{fmt_time(self.prop('time_pos'), True)}{ext}")
         folder = s["screenshot_dir"]
         if folder:
             # 設定了資料夾：直接存進去
@@ -10953,10 +11323,10 @@ class ExportPart:
         portrait = bool(size) and size[1] > size[0]
         mode, ext = opt["mode"], opt["ext"]
         if whole:
-            out = self.save_path("convert_dir", f"{self.display_name()}_匯出{ext}", ext,
+            out = self.save_path("convert_dir", fit_name(self.display_name(), f"_匯出{ext}"), ext,
                                  "匯出整部存成", self.source_dir())
         else:
-            out = self.save_path("export_dir", f"{self.display_name()}_{fmt_time(a, True)}{ext}",
+            out = self.save_path("export_dir", fit_name(self.display_name(), f"_{fmt_time(a, True)}{ext}"),
                                  ext, "片段存成", self.source_dir())
         if not out:
             return
@@ -11058,7 +11428,12 @@ class ExportPart:
                                               "請把它放到程式同一個資料夾。")
             return
         start, end = clip if opt["range"] == "clip" else (0.0, None)
-        name = self.display_name() + (f"_{fmt_time(start, True)}" if end is not None else "")
+        name = self.display_name()
+        when = f"_{fmt_time(start, True)}" if end is not None else ""
+
+        def sub_name(tail):
+            # 字幕要跟影片同名才會自動載入，所以放得下就不縮短（250：留給 (2)）
+            return fit_name(name, when + tail, 250)
 
         def target(s):
             if s["bitmap"]:
@@ -11072,7 +11447,7 @@ class ExportPart:
             if not tag and len(chosen) > 1:
                 tag = os.path.splitext(s["name"])[0] if sub_ext_of(s["name"], "") else s["name"]
                 tag = safe_filename(tag, 30)
-            return f"{name}.{tag}{ext}" if tag else f"{name}{ext}"
+            return sub_name(f".{tag}{ext}" if tag else ext)
 
         def free_target(folder, s):
             """檔名已經有了：改成「影片名.名稱.srt」（還是讀得到），再重複才加 (2)"""
@@ -11081,7 +11456,7 @@ class ExportPart:
                 tag = safe_filename(os.path.splitext(s["name"])[0] if sub_ext_of(s["name"], "")
                                     else s["name"], 30)
                 if tag and tag.lower() != (s["lang"] or "").lower():
-                    path = os.path.join(folder, f"{name}.{tag}{os.path.splitext(path)[1]}")
+                    path = os.path.join(folder, sub_name(f".{tag}{os.path.splitext(path)[1]}"))
             return unique_path(path)
 
         folder = self.settings.get("export_dir")
@@ -11232,6 +11607,9 @@ class ExportPart:
                                                f"{size:.1f} MB）：\n{out}{extra}", "")))
                 else:
                     self.remove_partial(out)
+                    n = name_len(os.path.basename(out or ""))
+                    if n > NAME_MAX:     # 在存檔視窗自己打了太長的檔名
+                        err = f"{err}\n檔名太長：{n} 個字（最多 {NAME_MAX} 個字）"
                     self.q.put(("done", (False, f"{label}失敗", err)))
             except JobRetry as e:
                 # 做好的檔案有問題，要重做：刪掉，交給 e.then 重新來過（不跳失敗視窗）
@@ -11574,7 +11952,7 @@ class PlaylistPart:
         if self.pl_shown():
             self.pl_panel.tick(fg)
             return
-        if not fg or self.root.state() == "iconic":
+        if not self.settings["pl_edge"] or not fg or self.root.state() == "iconic":
             return
         v, S = self.video, self.S
         px, py = self.root.winfo_pointerxy()
@@ -11709,9 +12087,21 @@ class PlaylistPart:
         ok = lambda lst: sum(1 for x in lst if os.path.exists(x) or is_stream(x))  # noqa: E731
         if ok(alt) > ok(paths):
             paths = alt
-        # 正在播影片：只排進播放清單；沒在播：直接播第一部
-        self.root.after(10, lambda: self.open_many(paths, play=not self.path))
+        self.root.after(10, lambda: self.drop_paths(paths))
         return e.action
+
+    def drop_paths(self, paths):
+        """拖進來的東西：字幕檔載入到影片，其他的當影片開"""
+        exts = {x.lstrip("*") for x in SUB_TYPES[0][1].split()}
+        paths = [p.strip().strip('"') for p in paths]
+        subs = [p for p in paths if os.path.splitext(p)[1].lower() in exts and os.path.isfile(p)]
+        rest = [p for p in paths if p and p not in subs]
+        old = self.path
+        if rest:
+            # 正在播影片：只排進播放清單；沒在播：直接播第一部
+            self.open_many(rest, play=not self.path)
+        if subs:
+            self.drop_subs(subs, "；影片已加入播放清單" if rest and old and self.path == old else "")
 
     # ================= 收藏 =================
     def fav_group(self, name=FAV_DEFAULT):
@@ -11906,6 +12296,7 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
         self.site_marks = []            # 影片本身的章節
         self.sub_choice = None          # 使用者選的字幕：None = 自動、"off" = 關掉、或 (lang, url)
         self.last_sub_id = None
+        self.pending_subs = None        # 跟影片一起拖進來的字幕：(影片, [檔案])，影片開好再載入
         self.pan_drag = None            # 放大時拖曳移動畫面：(起點 x, y, 原本的 pan x, y)
         self.clip_a = None
         self.clip_b = None
@@ -12439,7 +12830,7 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
         self.sub_export_btn = self.button(g, "匯出字幕", self.export_subtitles)
         self.sub_list_btn = self.button(g, "列表", self.open_sub_list)
         self.tip(self.sub_list_btn, "字幕列表：看全部內容，點一下跳到那個時間")
-        self.sub_menu = ui_menu(self.root)
+        self.sub_menu = None            # 「選擇字幕」打開的選單
         self.sub_dm_parts = [(self.sub_switch, "subtitle", (0, 8)),
                              (self.sub_btn, "subtitle", (0, 6)),
                              (self.sub_export_btn, None, (0, 6)),
@@ -12837,6 +13228,7 @@ class XuanFrame(UpdatePart, KeysPart, OpenPart, PlayPart, ViewPart,
             self.load_bound_subs()       # 記住的字幕檔、影片旁邊的字幕檔
             self.auto_select_sub()
             self.pick_bound_sub()
+            self.load_pending_subs()     # 跟影片一起拖進來的字幕
         else:
             self.set_sub_off(remember=False)
         self.update_media_controls()
